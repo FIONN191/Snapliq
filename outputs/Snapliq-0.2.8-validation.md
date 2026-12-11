@@ -12,4 +12,27 @@
 
 先加入测试再修改生产代码，旧版在第一项外部尺寸改变时失败。修复后 `scripts/test-orb-macos.sh` 269 项检查通过，包含竖长条、横长条、扩大正方形、内容尺寸、动画尺寸入口、位置锁定／解锁、32–96 大小多次切换、隐藏状态保持、原生材质半径、品牌留白，以及截图矩形操作栏正常调整。
 
-macOS 原生构建通过，新增测试使用隔离偏好和隐藏测试窗口，不采集桌面、不访问麦克风、不修改实际应用设置。后续安装与发布结果在完成后记录。
+macOS 原生构建通过，中英语言持久化测试通过。新增悬浮球测试使用隔离偏好和隐藏测试窗口，不采集桌面、不访问麦克风、不修改实际应用设置。
+
+## 已安装应用检查
+
+已备份旧版应用与偏好，确认没有打开的录屏文件后，正常退出并更新 `/Applications/Snapliq.app` 为 0.2.8。在后台定位新进程的悬浮球窗口，重放原来的 8×240 尺寸请求：工具报告窗口不再暴露可写的 AXSize，WindowServer 独立读回仍为 32×32；目标窗口的 64×64 Retina 图像确认圆形轮廓与居中的品牌符号正常。
+
+更新后用户重新授予屏幕捕获权限。重新启动的 0.2.8 日志报告 `screenPermission: true`，截图和录屏快捷键均注册成功。此次不重新捕获全桌面或录制视频，避免读取其他应用；权限状态检查不等同于截图／录屏端到端验收。没有改变已发布身份、签名配置或数据目录。
+
+## 构建与分发来源
+
+提交 `c95e57f668106c5802a33f7c3b50094cef82b911` 的 [Actions 48731666124](https://github.com/FIONN191/Snapliq/actions/runs/48731666124) 两端成功。macOS CI 同样通过 269 项悬浮球检查、原生图片、语言持久化和快捷录屏检查；Windows 4/4 CTest、安装／卸载、便携 ZIP 载荷哈希通过，未声称 Windows 实机验收。
+
+macOS 本机与 CI 产物并非逐字节一致，本次选择本机已经安装验证的构建作为 macOS 发布附件，来源仍为同一提交、同一构建脚本和 SDK 15.5。已确认本机发布 ZIP 中应用的每个文件均与 `/Applications/Snapliq.app` 一致，并完成 DMG 校验；因此没有为替换成另一构建而再次重签或覆盖用户已授权的应用。Windows 附件来自上述 CI。
+
+[v0.2.8](https://github.com/FIONN191/Snapliq/releases/tag/v0.2.8) 已发布为 Latest，六个固定下载附件上传前后大小与 SHA-256 一致。无账号、无授权头重新下载六个 `/releases/latest/download/` 地址，全部 HTTP 200 且哈希匹配，无需 API 回退。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| Snapliq-macOS.dmg | `e928267f1181862cb9dd33eda78d9cdc9dfff06f3ac87f5eca9fce1953053729` |
+| Snapliq-macOS.zip | `354dc16c69c9ff8c49dd08f2ad4a0fb0b0acd246b631e02329a75c8289c69b38` |
+| Snapliq-Windows-Setup.exe | `6f300aecb60e25868f3cca928fd77a2b408a9a3773eb4d3d407463adce4bb1f9` |
+| Snapliq-Windows-Portable.zip | `c77a3ade0272481710eb953c4649987ffb3dffd50ce8e20eb33f8f64ff68935d` |
+
+测试中间文件、原用户录屏、偏好备份和窗口图像仅保留本地，不进入 Git 历史。

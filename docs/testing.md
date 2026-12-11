@@ -43,6 +43,12 @@ Desktop-only delivery: `zsh scripts/build-macos.sh`, then `zsh scripts/package-m
 
 最终 App 的指针拖动、跨屏、混合 DPI 和全屏/Spaces 仍需要桌面实测。原生隐藏窗口和纯几何测试不能代替真实鼠标操作；详见当前版本验收报告。
 
+## 0.2.8 悬浮球尺寸防护
+
+`scripts/test-orb-macos.sh` 追加外部窗口尺寸回归：在设置入口之外分别调用普通／动画 frame 和 content-size setter，验证悬浮球不会变成竖条、横条或任意大小的矩形。覆盖锁定／解锁、32–96 大小重复切换、隐藏状态、材质半径和品牌布局；截图工具栏的矩形尺寸仍可单独调整。
+
+本机实际应用检查使用 `cua-driver`，先定位 Snapliq 的 pid 与悬浮球 window_id，再通过 AX 设置尺寸。0.2.7 接受 8×240 请求；0.2.8 不再提供可写的 AXSize，WindowServer 独立读回仍为设置的 32×32。只观察目标窗口，不截取全屏、系统通知中心或其他应用。
+
 ## 0.2.5 Windows 原生与分发测试
 
 Windows `ctest` 新增 `windows_native_smoke`，调用生产 `capture.cpp` 的裁剪、PNG 编码和文件保存，再用 WIC 解码比较非对称像素。测试覆盖负坐标裁剪、奇数宽高、通道/方向、中文路径、拒绝覆盖、显式覆盖和失败后的临时文件清理。
