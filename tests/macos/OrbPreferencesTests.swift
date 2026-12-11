@@ -99,6 +99,7 @@ import AppKit
     @MainActor static func material(_ controller:OrbController,size:CGFloat){
         controller.view.layoutSubtreeIfNeeded()
         expect(near(controller.panel.frame.width,size) && near(controller.view.bounds.width,size) && near(controller.view.bounds.height,size),"Native panel and input surface must resize together")
+        expect(controller.panel.contentMinSize==NSSize(width:size,height:size) && controller.panel.contentMaxSize==NSSize(width:size,height:size),"Window resizing limits must follow the configured diameter")
         let materials=controller.view.subviews.compactMap{$0 as? MaterialSurface}
         expect(materials.count==1,"Changing size must replace the material without accumulating glass layers")
         guard let surface=materials.first else{return}
@@ -124,6 +125,19 @@ import AppKit
         migrated.panel.setFrameOrigin(CGPoint(x:point.x-24,y:point.y-24));migrated.dockAndSave()
         expect(same(center(migrated.panel.frame),point),"Dragging with snapping off must preserve an interior location")
         material(migrated,size:48)
+        // Window-manager / accessibility resizing bypasses OrbController.setFrame.
+        // The orb must retain its configured diameter even when its position is unlocked.
+        let position=migrated.panel.frame.origin
+        for size in [NSSize(width:8,height:240),NSSize(width:260,height:6),NSSize(width:160,height:160)] {
+            migrated.panel.setFrame(NSRect(origin:position,size:size),display:false)
+            material(migrated,size:48)
+            expect(p.orbSize==48,"External resizing must not overwrite the user's size preference")
+        }
+        migrated.panel.setContentSize(NSSize(width:7,height:300))
+        material(migrated,size:48)
+        migrated.panel.setFrame(NSRect(origin:position,size:NSSize(width:300,height:9)),display:false,animate:true)
+        material(migrated,size:48)
+        expect(same(migrated.panel.frame.origin,position),"Rejected resizing must not move a stationary orb")
         p.orbSize=96;migrated.applyPreferences()
         expect(same(center(migrated.panel.frame),point),"Resizing an unlocked free orb must preserve its center")
         material(migrated,size:96)
@@ -132,6 +146,8 @@ import AppKit
         expect(same(center(recreated.panel.frame),point) && near(recreated.panel.frame.width,96),"Recreating the native controller must restore free position and size")
         p.orbPositionLocked=true;p.orbSnapToEdge=true;p.orbSize=48;migrated.applyPreferences()
         expect(same(center(migrated.panel.frame),point) && migrated.view.positionLocked,"Locking position must take priority over snapping when resizing")
+        material(migrated,size:48)
+        migrated.panel.setFrame(NSRect(origin:migrated.panel.frame.origin,size:NSSize(width:4,height:480)),display:false)
         material(migrated,size:48)
         expect(migrated.view.context?.items.first(where:{$0.title=="锁定当前位置"})?.state == .on,"Context menu lock state must match the active setting")
         var notifications=0;migrated.onStateChanged={notifications+=1};migrated.toggleLock()
@@ -147,7 +163,19 @@ import AppKit
         expect(near(f.minX,area.minX+10) || near(f.maxX,area.maxX-10) || near(f.minY,area.minY+10) || near(f.maxY,area.maxY-10),"Enabling snap must move an unlocked interior orb to a real work-area edge")
         p.orbPositionLocked=true;migrated.applyPreferences();let before=migrated.panel.frame;migrated.revalidate()
         expect(same(center(migrated.panel.frame),center(before)) && migrated.view.positionLocked && !migrated.panel.isVisible,"Display/wake revalidation must retain locked placement and hidden state")
+        for size:Double in [32,96,48,32,72,96,32] {
+            p.orbSize=size;migrated.applyPreferences()
+            material(migrated,size:CGFloat(size))
+            let frame=migrated.panel.frame
+            migrated.panel.setFrame(NSRect(origin:frame.origin,size:NSSize(width:3,height:500)),display:false)
+            material(migrated,size:CGFloat(size))
+            expect(!migrated.panel.isVisible,"Rejecting a resize must not unhide a disabled orb")
+        }
         migrated.panel.close();recreated.panel.close();unlockedRecreated.panel.close()
+        let toolbar=OrbPanel(contentRect:NSRect(x:0,y:0,width:400,height:44),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        toolbar.setContentSize(NSSize(width:650,height:52))
+        expect(near(toolbar.frame.width,650) && near(toolbar.frame.height,52),"Orb sizing protection must not constrain rectangular capture toolbars")
+        toolbar.isReleasedWhenClosed=false;toolbar.close()
         print("PASS native orb: \(checks-begin) checks; hidden NSPanel resizing, actual circular material, lock state, migration, free-position restoration and revalidation")
     }
     @MainActor static func main(){

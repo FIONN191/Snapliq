@@ -38,9 +38,38 @@ struct OrbDragGesture {
     }
     var shouldCapture:Bool{!dragged}
 }
-final class OrbPanel:NSPanel {
+class OrbPanel:NSPanel {
     override var canBecomeKey:Bool{false}
     override var canBecomeMain:Bool{false}
+}
+/// Only the floating button has a fixed diameter; screenshot toolbars also use
+/// OrbPanel and must keep their independent, rectangular sizing behavior.
+final class FloatingOrbPanel:OrbPanel {
+    private var diameter:CGFloat?
+    func setOrbFrame(_ rect:NSRect){
+        let side=min(rect.width,rect.height)
+        guard side.isFinite,side>0 else{return}
+        diameter=side
+        let size=NSSize(width:side,height:side)
+        // AppKit's resize/AX routes honor these constraints. Explicit frame and
+        // content-size setters are guarded too, including window-manager requests.
+        contentMaxSize=NSSize(width:CGFloat.greatestFiniteMagnitude,height:CGFloat.greatestFiniteMagnitude)
+        contentMinSize=size;contentMaxSize=size;contentAspectRatio=NSSize(width:1,height:1)
+        super.setFrame(NSRect(origin:rect.origin,size:size),display:true)
+    }
+    private func fixedFrame(_ rect:NSRect)->NSRect {
+        guard let diameter=diameter else{return rect}
+        return NSRect(origin:rect.origin,size:NSSize(width:diameter,height:diameter))
+    }
+    override func setFrame(_ frameRect:NSRect,display flag:Bool){super.setFrame(fixedFrame(frameRect),display:flag)}
+    override func setFrame(_ frameRect:NSRect,display displayFlag:Bool,animate animateFlag:Bool){
+        // A floating capture button has no window-resize animation, including
+        // intermediate frames which would stretch its native material.
+        super.setFrame(fixedFrame(frameRect),display:displayFlag)
+    }
+    override func setContentSize(_ size:NSSize){
+        super.setContentSize(diameter.map{NSSize(width:$0,height:$0)} ?? size)
+    }
 }
 final class OrbDecorations:NSView {
     var recordingState="idle",hovering=false
@@ -89,7 +118,7 @@ final class OrbView:NSView {
     override func hitTest(_ point:NSPoint)->NSView?{bounds.contains(point) ? self:nil}
 }
 final class OrbController:NSObject {
-    let panel:OrbPanel
+    let panel:FloatingOrbPanel
     let view=OrbView(frame:.init(x:0,y:0,width:48,height:48))
     private let preferences:Preferences
     private let symbol=BrandView()
@@ -103,7 +132,7 @@ final class OrbController:NSObject {
     private var timer:Timer?
     init(preferences:Preferences = .shared){
         self.preferences=preferences
-        panel=OrbPanel(contentRect:.init(x:0,y:0,width:48,height:48),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel=FloatingOrbPanel(contentRect:.init(x:0,y:0,width:48,height:48),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         super.init()
         panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=true;panel.level = .statusBar
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
@@ -149,14 +178,14 @@ final class OrbController:NSObject {
         return NSScreen.screens.min{hypot($0.frame.midX-panel.frame.midX,$0.frame.midY-panel.frame.midY)<hypot($1.frame.midX-panel.frame.midX,$1.frame.midY-panel.frame.midY)}
     }
     private func setFrame(_ frame:CGRect){
-        panel.setFrame(frame,display:true)
-        view.frame=CGRect(origin:.zero,size:frame.size)
-        if materialDiameter != frame.width {
+        panel.setOrbFrame(frame)
+        view.frame=CGRect(origin:.zero,size:panel.frame.size)
+        if materialDiameter != view.bounds.width {
             material?.removeFromSuperview()
-            let next=materialView(radius:frame.width/2);next.frame=view.bounds;next.autoresizingMask=[.width,.height]
-            view.addSubview(next,positioned:.below,relativeTo:symbol);material=next;materialDiameter=frame.width
+            let next=materialView(radius:view.bounds.width/2);next.frame=view.bounds;next.autoresizingMask=[.width,.height]
+            view.addSubview(next,positioned:.below,relativeTo:symbol);material=next;materialDiameter=view.bounds.width
         }
-        symbol.frame=view.bounds.insetBy(dx:frame.width/6,dy:frame.height/6)
+        symbol.frame=view.bounds.insetBy(dx:view.bounds.width/6,dy:view.bounds.height/6)
         view.decorations.frame=view.bounds;view.decorations.needsDisplay=true
         view.positionLocked=preferences.orbPositionLocked
         refreshAccessibility()
