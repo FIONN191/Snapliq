@@ -89,7 +89,8 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
         }
         refreshPreferences();refreshLanguage()
         setStatus{L("正在读取屏幕和窗口…","Loading displays and windows…")}
-        window?.center();showWindow(nil);NSApp.activate(ignoringOtherApps:true)
+        window?.center();NSApp.activate(ignoringOtherApps:true);window?.makeKeyAndOrderFront(nil)
+        Metrics.shared.write("recording_picker_presented",["visible":window?.isVisible ?? false])
         generation+=1;let token=generation;startButton.isEnabled=false;sources.removeAllItems();choices=[]
         Task { @MainActor [weak self] in
             guard let self=self else{return}

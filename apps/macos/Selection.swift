@@ -67,6 +67,7 @@ final class SelectionSession:NSObject {
     var candidate:CGRect?
     var onFinish:((String?)->Void)?
     var onRecord:((RecordingRegion?)->Void)?
+    private(set) var restoresPreviousApplication=true
     var onExtractText:((CGImage)->Void)?
     private let recordingSelection:Bool
     private var transfer:AirDropTransfer?
@@ -284,7 +285,10 @@ final class SelectionSession:NSObject {
         if recordingSelection && selection==nil{NSSound.beep();return}
         do {
             let region=try selection.map{try RecordingRegion.resolve($0,snapshots:snapshots)}
-            let action=onRecord;finish(nil);action?(region)
+            let action=onRecord
+            restoresPreviousApplication=false
+            finish(nil)
+            DispatchQueue.main.async{action?(region)}
         }catch{failure(error)}
     }
     @objc private func extractText(){

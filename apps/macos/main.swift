@@ -147,13 +147,17 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
                 let images=try await backend.capture()
                 Metrics.shared.write("background_ready",["ms":(now()-start)*1000,"displays":images.map{["id":$0.id,"width":$0.image.width,"height":$0.image.height]}])
                 let next=SelectionSession(snapshots:images,started:start,mode:mode,candidates:candidates,recordingSelection:recordingSelection)
-                next.onRecord={ [weak self] region in self?.recordingUI.present(region:region) }
+                next.onRecord={ [weak self] region in
+                    Metrics.shared.write("recording_picker_requested",["hasRegion":region != nil])
+                    self?.recordingUI.present(region:region)
+                }
                 next.onChooseFolder={ [weak self] in self?.settings.chooseFolder() }
                 next.onExtractText={ [weak self] image in self?.ocr.present(image) }
                 next.onFinish={ [weak self] message in
                     guard let self=self else{return}
+                    let restorePrevious=self.session?.restoresPreviousApplication ?? true
                     self.session=nil;self.busy=false;self.orb.temporarilyHidden=false;self.orb.refresh();self.statusItem.button?.title=""
-                    if let previous=self.previousApp,previous.processIdentifier != getpid(){previous.activate(options:[])}
+                    if restorePrevious,let previous=self.previousApp,previous.processIdentifier != getpid(){previous.activate(options:[])}
                     if let message=message{self.statusItem.button?.toolTip=message;Metrics.shared.write("session_finished",["result":message])}
                 }
                 session=next;busy=false;statusItem.button?.title="";next.present()
