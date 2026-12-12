@@ -11,7 +11,7 @@ Capture. Record. Share. — 截图与录屏工具
 
 Snapliq 是独立原生桌面应用。macOS 使用 Swift/AppKit + ScreenCaptureKit，Windows 使用 Win32/C++/WinRT + Windows.Graphics.Capture，两端共享 C++20 几何和布局核心。Snapliq for Chrome 仅提供配套入口；退出 Chrome、断开 Native Messaging 或关闭设置不结束桌面应用。
 
-当前桌面开发版本 **0.2.9**：面向 Windows 10 2004（build 19041）及以上、Windows 11 的 x64 桌面安装器和免安装 ZIP。Windows 使用 **Ctrl+Alt+R** 直接录制鼠标所在显示器，再按一次停止并自动保存。整个屏幕包含桌面、浏览器和其他普通应用；切换应用或退出 Chrome 不会停止录制。系统保护或禁止捕获的内容除外。Windows 实际桌面、音频与混合 DPI 仍待实机验收，构建和安装检查单独记录。Chrome 开发与商店提交暂缓。
+当前桌面开发版本 **0.2.10**：面向 Windows 10 2004（build 19041）及以上、Windows 11 的 x64 桌面安装器和免安装 ZIP。Windows 使用 **Ctrl+Alt+R** 直接录制鼠标所在显示器，再按一次停止并自动保存。整个屏幕包含桌面、浏览器和其他普通应用；切换应用或退出 Chrome 不会停止录制。系统保护或禁止捕获的内容除外。Windows 实际桌面、音频与混合 DPI 仍待实机验收，构建和安装检查单独记录。Chrome 开发与商店提交暂缓。
 
 ## 启动与使用
 
@@ -19,10 +19,11 @@ Snapliq 是独立原生桌面应用。macOS 使用 Swift/AppKit + ScreenCaptureK
 
 Windows 安装版运行下载的安装器；免安装版解压整个文件夹再运行 `Snapliq.exe`，无需 Chrome 或额外的 VC++ 运行库。完整操作说明见 [Windows 使用指南](packaging/windows/README.zh-CN.txt)。从源码构建的版本化安装器和 ZIP 位于 `outputs/windows/`。
 
-macOS 下载 DMG 后，将 Snapliq.app 拖入“应用程序”。当前构建要求 macOS 14+、Apple Silicon；麦克风需要 macOS 15+。历史签名的权限与测试结论不自动沿用到新构建，升级后可能需要重新授权。不要同时启动两份开发应用。从源码构建的应用位于 `outputs/builds/0.2.9/Snapliq.app`。
+macOS 下载 DMG 后，将 Snapliq.app 拖入“应用程序”。当前构建要求 macOS 14+、Apple Silicon；麦克风需要 macOS 15+。历史签名的权限与测试结论不自动沿用到新构建，升级后可能需要重新授权。不要同时启动两份开发应用。从源码构建的应用位于 `outputs/builds/0.2.10/Snapliq.app`。
 
 首次截图需要系统屏幕录制权限。Command + X 是默认候选，只有用户接受普通剪切冲突后才启用；注册成功不代表它与剪切兼容。设置中可以直接修改快捷键。菜单栏、独立悬浮球与 Chrome 配套入口都可唤醒截图。关闭设置后继续常驻；选择「退出 Snapliq」才结束后台运行。
 
+- 软件更新：macOS 从「设置 → 软件更新」管理后台检查，也可用菜单栏「检查更新」。发现新版可立即下载、稍后提醒或跳过该版。后台安装需要签名发行配置，见 [macOS 软件更新](docs/software-updates.md)。
 - 界面语言：打开设置顶部的「语言 / Language」，选择「简体中文」或「English」。即时生效并在重启后保留；当前选区、OCR 编辑内容和录屏继续保留。OCR 识别仍支持中英文，系统对话框按系统语言显示。
 - 区域截图：拖动框选、移动和八点调整，显示导出像素尺寸。Enter/完成复制真实 PNG，Esc 取消，Command + C 复制，Command + S 保存。方向键移动，Option + 方向键调尺寸，Shift 加速，H 暂时隐藏底部栏。
 - 下载菜单：保存、另存为、默认目录系统选择器；重名自动处理，权限失败保留选区并提示。
@@ -59,7 +60,7 @@ zsh scripts/test-services-macos.sh
 zsh scripts/test-quick-recording-macos.sh
 zsh scripts/test-orb-macos.sh
 zsh scripts/test-localization-macos.sh
-open outputs/builds/0.2.9/Snapliq.app
+open outputs/builds/0.2.10/Snapliq.app
 ```
 
 默认构建输出 outputs/builds/<版本>/Snapliq.app，避免覆盖此前已授权版本。可用 SNAPLIQ_APP_PATH 指定另一输出位置。默认临时签名；重新构建可能使系统要求重新授权。SNAPLIQ_SIGNING_IDENTITY 可以指定已有签名证书，但脚本并未完成正式 hardened runtime、公证和发行流程。
