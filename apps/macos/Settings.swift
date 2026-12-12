@@ -17,6 +17,7 @@ final class SettingsController:NSWindowController,NSWindowDelegate {
     var onRecordingHotkeyChanged:(()->OSStatus)?
     // The app suspends both registrations while either shortcut is being edited.
     var onSuspendHotkey:(()->Void)?
+    var onSoftwareUpdates:(()->Void)?
     var onRecordingPreferencesChanged:(()->Void)?
     private var translations=[()->Void]()
     private let language=NSPopUpButton(frame:.zero,pullsDown:false)
@@ -56,6 +57,10 @@ final class SettingsController:NSWindowController,NSWindowDelegate {
         language.setAccessibilityLabel("语言 / Language")
         let languageRow=NSStackView(views:[NSTextField(labelWithString:"语言 / Language"),language]);languageRow.spacing=18
         root.addArrangedSubview(languageRow)
+        let updates=translatedButton("软件更新…","Software Update…",action:#selector(softwareUpdates))
+        updates.bezelStyle = .rounded
+        updates.setAccessibilityIdentifier("snapliq.settings.softwareUpdates")
+        root.addArrangedSubview(updates)
         for (button,chinese,english) in [
             (hotkeyToggle,"启用全局截图快捷键","Enable global screenshot shortcut"),
             (recordingHotkeyToggle,"启用全局录屏快捷键","Enable global recording shortcut"),
@@ -136,6 +141,7 @@ final class SettingsController:NSWindowController,NSWindowDelegate {
     private func translatedCheckbox(_ chinese:String,_ english:String,action:Selector)->NSButton{
         let button=NSButton(checkboxWithTitle:L(chinese,english),target:self,action:action);bindTitle(button,chinese,english);return button
     }
+    @objc private func softwareUpdates(){onSoftwareUpdates?()}
     @objc private func changeLanguage(){Localization.shared.language=language.indexOfSelectedItem==1 ? .english:.chinese}
     @objc private func languageChanged(){refresh()}
     deinit{NotificationCenter.default.removeObserver(self)}

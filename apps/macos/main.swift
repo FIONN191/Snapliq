@@ -9,6 +9,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     let settings=SettingsController()
     let ocr=OCRController()
     let recorder=RecordingController()
+    let softwareUpdates=SoftwareUpdates()
     lazy var recordingUI:RecordingUI = {
         let ui=RecordingUI(controller:recorder)
         ui.onStartingChanged={ [weak self] in self?.rebuildMenu() }
@@ -51,6 +52,12 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
             default:break
             }
         }
+        settings.onSoftwareUpdates={ [weak self] in self?.softwareUpdates.showSettings() }
+        softwareUpdates.canInterrupt={ [weak self] in
+            guard let self else { return false }
+            return !self.busy && self.session == nil && !self.recorder.active && !self.recordingUI.starting && NSApp.modalWindow == nil
+        }
+        if !CommandLine.arguments.contains("--self-test") { softwareUpdates.start() }
         bridge.start()
         AirDropTransfer.removeStaleFiles()
         recorder.onStateChanged={ [weak self] state in
@@ -119,6 +126,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         }
         if lastRecordingURL != nil{m.addItem(item(L("在 Finder 中显示最近录屏","Show Last Recording in Finder"),#selector(revealRecording)))}
         m.addItem(.separator());m.addItem(item(L("显示悬浮球","Show Floating Button"),#selector(restoreOrb)));m.addItem(item(L("设置…","Settings…"),#selector(openSettings)))
+        m.addItem(item(L("检查更新…","Check for Updates…"),#selector(checkForUpdates)))
         m.addItem(.separator());m.addItem(item(L("退出 Snapliq","Quit Snapliq"),#selector(quit)));statusItem.menu=m
     }
     static func windowCandidates()->[DesktopWindowTarget]{
@@ -200,6 +208,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     @objc func screenCapture(){begin(.screen,trigger:"menu")}
     @objc func restoreOrb(){orb.restore();rebuildMenu()}
     @objc func openSettings(){settings.present()}
+    @objc func checkForUpdates(){softwareUpdates.check()}
     @objc func quit(){NSApp.terminate(nil)}
 }
 let app=NSApplication.shared
