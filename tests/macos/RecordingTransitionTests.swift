@@ -13,6 +13,7 @@ import AppKit
             requested+=1
         }
         session.perform(NSSelectorFromString("recordMode"))
+        session.perform(NSSelectorFromString("recordMode"))
         precondition(closed && requested==0)
         let deadline=Date().addingTimeInterval(2)
         while requested==0 && Date()<deadline{RunLoop.current.run(until:Date().addingTimeInterval(0.01))}

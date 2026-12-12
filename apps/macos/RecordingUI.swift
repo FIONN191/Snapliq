@@ -28,6 +28,7 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
     private let duration=NSTextField(labelWithString:"")
     private var pauseButton:NSButton!
     private var stopButton:NSButton!
+    private var discardButton:NSButton!
     init(controller:RecordingController){
         self.controller=controller;super.init(window:nil)
         NotificationCenter.default.addObserver(self,selector:#selector(refreshLanguage),name:.snapliqLanguageChanged,object:Localization.shared)
@@ -59,9 +60,11 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
         pauseButton?.title=controlState == .paused ? L("继续","Resume"):L("暂停","Pause")
         pauseButton?.setAccessibilityLabel(controlState == .paused ? L("继续录屏","Resume recording"):L("暂停录屏","Pause recording"))
         pauseButton?.setAccessibilityHelp(L("暂停录制；暂停期间不会计入视频时长。","Pause recording. Paused time is excluded from the video duration."))
-        stopButton?.title=L("停止","Stop")
+        stopButton?.title=L("停止并保存","Stop & Save")
         stopButton?.setAccessibilityLabel(L("停止并保存录屏","Stop and save recording"))
         stopButton?.setAccessibilityHelp(L("结束录制并完成视频文件保存。","Stop recording and finish saving the video."))
+        discardButton?.title=L("放弃录制","Discard")
+        discardButton?.setAccessibilityHelp(L("停止录制并删除本次临时文件。","Stop recording and delete this recording's temporary file."))
         updateDuration()
     }
     func present(region:RecordingRegion?=nil,errorMessage:String?=nil){
@@ -135,9 +138,14 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
         case .preparing,.finishing:return
         case .idle:break
         }
+        startImmediately()
+    }
+    func startImmediately(region:RecordingRegion?=nil){
+        guard !starting else{return}
+        if controller.active{present();return}
         let point=NSEvent.mouseLocation
         let screen=NSScreen.screens.first(where:{$0.frame.contains(point)}) ?? NSScreen.main
-        guard let displayID=(screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
+        guard let displayID=region?.displayID ?? (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
             showError(L("找不到可录制的屏幕。","No display is available for recording."));return
         }
         generation+=1;starting=true;window?.orderOut(nil);refreshPreferences()
@@ -152,7 +160,7 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
                 guard let display=content.displays.first(where:{$0.displayID==displayID}) else {
                     throw CaptureFailure.message(L("显示器已断开，请重新开始录屏。","The display disconnected. Start a new recording."))
                 }
-                try await self.beginRecording(content:content,display:display,window:nil,region:nil)
+                try await self.beginRecording(content:content,display:display,window:nil,region:region)
             } catch {self.update(.idle);showError(L("无法开始录屏：\(error.localizedDescription)","Could not start recording: \(error.localizedDescription)"))}
         }
     }
@@ -192,28 +200,32 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
         controlState=state
         if state == .idle {timer?.invalidate();timer=nil;controls?.close();controls=nil;scopedFolder?.stopAccessingSecurityScopedResource();scopedFolder=nil;return}
         if controls==nil {
-            let p=RecordingControlPanel(contentRect:.init(x:0,y:0,width:380,height:52),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            let width:CGFloat=440
+            let p=RecordingControlPanel(contentRect:.init(x:0,y:0,width:width,height:52),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
             p.isReleasedWhenClosed=false;p.isOpaque=false;p.backgroundColor = .clear;p.hasShadow=true;p.hidesOnDeactivate=false
             p.title=L("Snapliq 录屏控制","Snapliq recording controls");p.setAccessibilityIdentifier("snapliq.recording.controls")
             p.isFloatingPanel=true;p.becomesKeyOnlyIfNeeded=true
             p.level = .statusBar;p.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
-            let root=materialView(radius:16);root.frame = .init(x:0,y:0,width:380,height:52);p.contentView=root
+            let root=materialView(radius:16);root.frame = .init(x:0,y:0,width:width,height:52);p.contentView=root
             duration.font = .monospacedDigitSystemFont(ofSize:13,weight:.semibold)
             pauseButton=NSButton(title:L("暂停","Pause"),target:self,action:#selector(pause));pauseButton.bezelStyle = .rounded
             pauseButton.setAccessibilityIdentifier("snapliq.recording.pause")
             stopButton=NSButton(title:L("停止","Stop"),target:self,action:#selector(stop));stopButton.bezelStyle = .rounded
             stopButton.setAccessibilityIdentifier("snapliq.recording.stop")
-            pauseButton.nextKeyView=stopButton;stopButton.nextKeyView=pauseButton;p.initialFirstResponder=pauseButton
+            discardButton=NSButton(title:L("放弃录制","Discard"),target:self,action:#selector(discard));discardButton.bezelStyle = .rounded
+            discardButton.setAccessibilityIdentifier("snapliq.recording.discard")
+            pauseButton.nextKeyView=stopButton;stopButton.nextKeyView=discardButton;discardButton.nextKeyView=pauseButton;p.initialFirstResponder=pauseButton
             duration.setAccessibilityIdentifier("snapliq.recording.duration")
-            let stack=NSStackView(views:[duration,pauseButton,stopButton]);stack.spacing=14;stack.translatesAutoresizingMaskIntoConstraints=false;root.addSubview(stack)
+            let stack=NSStackView(views:[duration,pauseButton,stopButton,discardButton]);stack.spacing=14;stack.translatesAutoresizingMaskIntoConstraints=false;root.addSubview(stack)
             NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo:root.centerXAnchor),stack.centerYAnchor.constraint(equalTo:root.centerYAnchor)])
-            if let screen=NSScreen.main{p.setFrameOrigin(.init(x:screen.visibleFrame.midX-190,y:screen.visibleFrame.maxY-75))}
+            if let screen=NSScreen.main{p.setFrameOrigin(.init(x:screen.visibleFrame.midX-width/2,y:screen.visibleFrame.maxY-75))}
             controls=p;p.orderFrontRegardless()
             timer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in self?.updateDuration()}
         }
         refreshControlText()
         pauseButton.isEnabled=state == .recording || state == .paused
         stopButton.isEnabled=state == .recording || state == .paused
+        discardButton.isEnabled=stopButton.isEnabled
         updateDuration()
     }
     private func updateDuration(){
@@ -222,7 +234,7 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
         switch controlState {
         case .preparing:label=L("正在准备","Preparing")
         case .paused:label=L("Ⅱ 已暂停","Ⅱ Paused")
-        case .finishing:label=L("正在保存","Saving")
+        case .finishing:label=controller.isDiscarding ? L("正在放弃","Discarding") : L("正在保存","Saving")
         case .recording:label=L("● 录制中","● Recording")
         case .idle:label=L("已停止","Stopped")
         }
@@ -230,5 +242,6 @@ final class RecordingUI:NSWindowController,NSWindowDelegate {
     }
     @objc private func pause(){controller.togglePause()}
     @objc private func stop(){controller.stop()}
+    @objc private func discard(){controller.discard()}
     func windowWillClose(_ notification:Notification){generation+=1}
 }

@@ -100,7 +100,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         case .preparing:state=L("正在准备录屏","Preparing recording")
         case .recording:state=L("正在录屏","Recording")
         case .paused:state=L("录屏已暂停","Recording paused")
-        case .finishing:state=L("正在保存录屏","Saving recording")
+        case .finishing:state=recorder.isDiscarding ? L("正在放弃录制","Discarding recording") : L("正在保存录屏","Saving recording")
         }
         statusItem.button?.toolTip=Product.name+" · "+state
     }
@@ -115,6 +115,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         if recorder.state == .recording || recorder.state == .paused {
             m.addItem(item(recorder.state == .paused ? L("继续录屏","Resume Recording"):L("暂停录屏","Pause Recording"),#selector(pauseRecording)))
             m.addItem(item(L("停止并保存录屏","Stop and Save Recording"),#selector(stopRecording)))
+            m.addItem(item(L("放弃录制","Discard Recording"),#selector(discardRecording)))
         }
         if lastRecordingURL != nil{m.addItem(item(L("在 Finder 中显示最近录屏","Show Last Recording in Finder"),#selector(revealRecording)))}
         m.addItem(.separator());m.addItem(item(L("显示悬浮球","Show Floating Button"),#selector(restoreOrb)));m.addItem(item(L("设置…","Settings…"),#selector(openSettings)))
@@ -148,8 +149,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
                 Metrics.shared.write("background_ready",["ms":(now()-start)*1000,"displays":images.map{["id":$0.id,"width":$0.image.width,"height":$0.image.height]}])
                 let next=SelectionSession(snapshots:images,started:start,mode:mode,candidates:candidates,recordingSelection:recordingSelection)
                 next.onRecord={ [weak self] region in
-                    Metrics.shared.write("recording_picker_requested",["hasRegion":region != nil])
-                    self?.recordingUI.present(region:region)
+                    self?.recordingUI.startImmediately(region:region)
                 }
                 next.onChooseFolder={ [weak self] in self?.settings.chooseFolder() }
                 next.onExtractText={ [weak self] image in self?.ocr.present(image) }
@@ -194,6 +194,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     @objc func revealRecording(){if let url=lastRecordingURL{NSWorkspace.shared.activateFileViewerSelecting([url])}}
     @objc func pauseRecording(){recorder.togglePause()}
     @objc func stopRecording(){recorder.stop()}
+    @objc func discardRecording(){recorder.discard()}
     @objc func region(){begin(.region,trigger:"menu")}
     @objc func windowCapture(){begin(.window,trigger:"menu")}
     @objc func screenCapture(){begin(.screen,trigger:"menu")}

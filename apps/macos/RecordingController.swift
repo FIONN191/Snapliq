@@ -35,6 +35,7 @@ final class RecordingController:NSObject,SCStreamDelegate,@unchecked Sendable {
     private var audioListener:AudioObjectPropertyListenerBlock?
     private var systemAudio=false
     private var overwriteExisting=true
+    private(set) var isDiscarding=false
     var elapsed:Double {accumulated+(state == .recording ? now()-activeStarted:0)}
     var active:Bool{state != .idle}
     @MainActor func start(filter:SCContentFilter,windowID:CGWindowID?,width:Int,height:Int,url:URL,systemAudio:Bool,microphone:Bool,region:RecordingRegion?=nil,overwriteExisting:Bool=true) async throws {
@@ -86,7 +87,12 @@ final class RecordingController:NSObject,SCStreamDelegate,@unchecked Sendable {
             try? FileManager.default.removeItem(at:temp);temporary=nil;state = .idle;throw error
         }
     }
-    func stream(_ stream:SCStream,didStopWithError error:Error){DispatchQueue.main.async{[weak self] in self?.stop(reason:error.localizedDescription)}}
+    func stream(_ stream:SCStream,didStopWithError error:Error){
+        DispatchQueue.main.async{[weak self] in
+            guard let self=self,self.stream === stream else{return}
+            self.stop(reason:error.localizedDescription)
+        }
+    }
     func togglePause(){
         if state == .recording{accumulated+=now()-activeStarted;encoder?.setPaused(true);state = .paused}
         else if state == .paused{encoder?.setPaused(false);activeStarted=now();state = .recording}
@@ -117,14 +123,29 @@ final class RecordingController:NSObject,SCStreamDelegate,@unchecked Sendable {
             }
         };audioListener=nil
     }
-    func stop(reason:String?=nil){
+    func discard(){endRecording(discard:true,reason:nil)}
+    func stop(reason:String?=nil){endRecording(discard:false,reason:reason)}
+    private func endRecording(discard:Bool,reason:String?){
         guard state == .recording || state == .paused else{return}
         if state == .recording{accumulated+=now()-activeStarted}
+        isDiscarding=discard
         state = .finishing;removeListeners()
         let stream=self.stream,encoder=self.encoder,temp=temporary,target=destination,both=hasBothAudio
         finishTask=Task { @MainActor [weak self] in
             guard let self=self else{return}
             if let stream=stream{try? await stream.stopCapture()}
+            if discard {
+                encoder?.cancel()
+                var failure:String?
+                if let temp=temp {
+                    do{try FileManager.default.removeItem(at:temp)}
+                    catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError {}
+                    catch{failure=L("未能清理录屏临时文件：\(error.localizedDescription)","Could not remove the temporary recording: \(error.localizedDescription)")}
+                }
+                Metrics.shared.write("recording_discarded",["cleanedUp":failure == nil])
+                self.completeRecording(url:nil,error:failure)
+                return
+            }
             var final:URL?,failure=reason
             do {
                 guard let encoder=encoder,let temp=temp,let target=target else{throw CaptureFailure.message(L("录屏会话已失效。","The recording session is no longer available."))}
@@ -146,8 +167,12 @@ final class RecordingController:NSObject,SCStreamDelegate,@unchecked Sendable {
                 // Keep nonempty finalized/partial files for explicit recovery; never erase user footage on an error.
                 Metrics.shared.write("recording_failed",["error":error.localizedDescription,"recovery":temp?.path ?? ""])
             }
-            self.stream=nil;self.encoder=nil;self.output=nil;self.temporary=nil;self.destination=nil;self.state = .idle;self.finishTask=nil
-            self.onFinished?(final,failure)
+            self.completeRecording(url:final,error:failure)
         }
+    }
+    private func completeRecording(url:URL?,error:String?){
+        stream=nil;encoder=nil;output=nil;temporary=nil;destination=nil;sourceID=nil
+        finishTask=nil;isDiscarding=false;state = .idle
+        onFinished?(url,error)
     }
 }

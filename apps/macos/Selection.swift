@@ -281,14 +281,13 @@ final class SelectionSession:NSObject {
     }
     @objc private func screenshotMode(){}
     @objc private func recordMode(){
-        guard !exporting,!suspended else{return}
+        guard !exporting,!suspended,let action=onRecord else{return}
         if recordingSelection && selection==nil{NSSound.beep();return}
         do {
             let region=try selection.map{try RecordingRegion.resolve($0,snapshots:snapshots)}
-            let action=onRecord
             restoresPreviousApplication=false
             finish(nil)
-            DispatchQueue.main.async{action?(region)}
+            DispatchQueue.main.async{action(region)}
         }catch{failure(error)}
     }
     @objc private func extractText(){
@@ -313,7 +312,7 @@ final class SelectionSession:NSObject {
     @objc func topologyChanged(){finish(L("显示器变化或系统即将休眠，截图已取消","Capture cancelled because a display changed or the Mac is going to sleep."))}
     @objc func cancel(){finish(nil)}
     func finish(_ message:String?){
-        smart?.cancel();smart=nil;onExtractText=nil;transfer=nil
+        smart?.cancel();smart=nil;onExtractText=nil;onRecord=nil;transfer=nil
         NotificationCenter.default.removeObserver(self);NSWorkspace.shared.notificationCenter.removeObserver(self)
         windows.forEach{$0.orderOut(nil);$0.close()};windows.removeAll()
         toolbar?.close();toolbar=nil;modebar?.close();modebar=nil
