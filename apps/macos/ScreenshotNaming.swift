@@ -76,8 +76,8 @@ enum ScreenshotNaming {
     }
 }
 
-/// Avoid the replace prompt even when a user types an existing filename or
-/// switches folders. The writer independently enforces exclusivity at commit.
+/// Suggest a distinct name. Some system save panels still ask to replace and
+/// return the originally typed URL. The writer enforces exclusivity at commit.
 final class ScreenshotSavePanelDelegate:NSObject,NSOpenSavePanelDelegate {
     func panel(_ sender:Any,userEnteredFilename filename:String,confirmed okFlag:Bool)->String? {
         guard okFlag,let panel=sender as? NSSavePanel,let folder=panel.directoryURL,

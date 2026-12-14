@@ -200,7 +200,7 @@ import AppKit
         try sentinel.write(to:dir.appendingPathComponent("manual.png"))
         let panel=ScreenshotSavePanel.make(folder:dir,name:"manual.png")
         let delegate=ScreenshotSavePanelDelegate()
-        check(delegate.panel(panel,userEnteredFilename:"manual.png",confirmed:true)=="manual_2.png","Panel replacement prompt not avoided")
+        check(delegate.panel(panel,userEnteredFilename:"manual.png",confirmed:true)=="manual_2.png","The panel delegate must suggest a distinct filename")
         check(delegate.panel(panel,userEnteredFilename:"manual",confirmed:true)=="manual_2","Extensionless panel name not protected")
         check(delegate.panel(panel,userEnteredFilename:"new",confirmed:true)=="new","Original user edit must survive")
         control("saveAs").performClick(nil)
