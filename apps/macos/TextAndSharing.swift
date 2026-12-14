@@ -2,12 +2,16 @@ import AppKit
 import Vision
 
 enum LocalOCR {
-    static func recognize(_ image:CGImage)throws->String {
+    static func request() throws -> VNRecognizeTextRequest {
         let request=VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection=true
         let available=try request.supportedRecognitionLanguages()
         request.recognitionLanguages=["zh-Hans","zh-Hant","en-US"].filter{available.contains($0)}
+        return request
+    }
+    static func recognize(_ image:CGImage)throws->String {
+        let request=try request()
         try VNImageRequestHandler(cgImage:image,options:[:]).perform([request])
         return (request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:"\n")
     }

@@ -18,7 +18,7 @@ import AppKit
    if !condition{throw NSError(domain:"SelectionUITests",code:1,userInfo:[NSLocalizedDescriptionKey:message])}
   }
   func start(){
-   let session=SelectionSession(snapshots:[DisplaySnapshot(id:1,frame:frame,image:bitmap.cgImage!,capturedAt:now())],started:now(),mode:.screen,candidates:[])
+   let session=SelectionSession(snapshots:[DisplaySnapshot(id:1,frame:frame,image:bitmap.cgImage!,capturedAt:now())],started:now(),mode:.region,candidates:[])
    session.onFinish={_ in finished+=1;active=nil}
    session.onExtractText={image in ocr.present(image)}
    active=session;session.present()
@@ -39,7 +39,7 @@ import AppKit
      try await Task.sleep(nanoseconds:300_000_000)
      let toolbarButtons=buttons(NSApp.windows.filter(\.isVisible))
      // performClick also works for clipped buttons; check visible geometry first.
-     for control in toolbarButtons where ["提取文字","复制","AirDrop","下载 ▾","取消","完成 ↵"].contains(control.title) {
+     for control in toolbarButtons where ["提取文字","复制","AirDrop","保存","另存为…","取消","完成 ↵"].contains(control.title) {
       guard let root=control.window?.contentView else{throw NSError(domain:"SelectionUITests",code:2)}
       root.layoutSubtreeIfNeeded()
       let bounds=control.convert(control.bounds,to:root)

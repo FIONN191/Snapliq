@@ -72,6 +72,10 @@ final class Preferences {
     func disableToday(){defaults.set(dateKey,forKey:"orbDisabledDate")}
     func restoreOrb(){orbHidden=false;defaults.removeObject(forKey:"orbDisabledDate")}
     func validateDate(){if !orbDisabledToday {defaults.removeObject(forKey:"orbDisabledDate")}}
+    var smartScreenshotNames:Bool {
+        get {defaults.object(forKey:"smartScreenshotNames") == nil || defaults.bool(forKey:"smartScreenshotNames")}
+        set {defaults.set(newValue,forKey:"smartScreenshotNames")}
+    }
     var folderURL: URL? {
         guard let data=defaults.data(forKey:"folderBookmark") else{return nil}
         var stale=false

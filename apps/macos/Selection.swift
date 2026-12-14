@@ -77,6 +77,20 @@ final class SelectionSession:NSObject {
     private var toolbar:NSPanel?
     private var toolbarSize=NSSize(width:590,height:44)
     private var modebar:NSPanel?
+    private var activeFrame:CGRect?
+    private var scopeLabel:NSTextField?
+    private var modeButtons=[NSButton]()
+    private var exportButtons=[NSButton]()
+    private var actionStack:NSStackView?
+    private var progressStack:NSStackView?
+    private var progressLabel:NSTextField?
+    private var cancelSaveButton:NSButton?
+    private enum SaveStage {case naming,writing}
+    private var saveStage:SaveStage?
+    private var barsHidden=false
+    private var finished=false
+    var chooseSaveURL:(URL?,String)->URL?=ScreenshotSavePanel.choose
+    var copyToClipboard:(CGImage)throws->Void={try CaptureBackend.copy($0)}
     private var startPoint=CGPoint.zero
     private var original:CGRect?
     private var handle:Int32 = -1
@@ -92,7 +106,8 @@ final class SelectionSession:NSObject {
         self.snapshots=snapshots;self.started=started;self.mode=mode;self.candidates=candidates.map(\.frame)
         super.init()
         if !candidates.isEmpty{smart=SmartSelection(targets:candidates)}
-        if mode == .screen{selection=(snapshots.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? snapshots.first)?.frame}
+        activeFrame=(snapshots.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? snapshots.first)?.frame
+        if mode == .screen{selection=activeFrame}
         if mode == .window{candidate=self.candidates.first(where:{$0.contains(NSEvent.mouseLocation)})}
     }
     func present(){
@@ -136,50 +151,175 @@ final class SelectionSession:NSObject {
         let material=materialView(radius:13);material.frame = .init(origin:.zero,size:size);p.contentView=material
         return p
     }
-    private func button(_ title:String,_ selector:Selector,identifier:String?=nil)->NSButton{
-        let b=NSButton(title:title,target:self,action:selector);b.bezelStyle = .recessed;b.font = .systemFont(ofSize:13,weight:.medium)
+    private func button(_ title:String,_ selector:Selector,identifier:String?=nil,symbol:String?=nil)->NSButton{
+        let b=NSButton(title:title,target:self,action:selector)
+        b.bezelStyle = .recessed
+        b.showsBorderOnlyWhileMouseInside=true
+        b.font = .systemFont(ofSize:13,weight:.medium)
+        if let symbol,let image=NSImage(systemSymbolName:symbol,accessibilityDescription:nil) {
+            b.image=image
+            b.imagePosition=title.isEmpty ? .imageOnly:.imageLeading
+        }
         b.setAccessibilityIdentifier("snapliq.selection."+(identifier ?? NSStringFromSelector(selector)))
-        b.setAccessibilityLabel(title);return b
+        b.setAccessibilityLabel(title)
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant:28).isActive=true
+        return b
+    }
+    private func divider()->NSBox {
+        let line=NSBox()
+        line.boxType = .separator
+        line.widthAnchor.constraint(equalToConstant:1).isActive=true
+        line.heightAnchor.constraint(equalToConstant:20).isActive=true
+        return line
+    }
+    private func row(_ views:[NSView],spacing:CGFloat=6)->NSStackView {
+        let stack=NSStackView(views:views)
+        stack.spacing=spacing;stack.orientation = .horizontal;stack.alignment = .centerY
+        return stack
+    }
+    private func center(_ view:NSView,in panel:NSPanel) {
+        let root=panel.contentView!
+        view.translatesAutoresizingMaskIntoConstraints=false
+        root.addSubview(view)
+        NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo:root.centerXAnchor),
+                                     view.centerYAnchor.constraint(equalTo:root.centerYAnchor)])
     }
     private func buildBars(){
-        toolbar=bar(toolbarSize)
-        let buttons=recordingSelection ? [button(L("取消","Cancel"),#selector(cancel)),button(L("使用此区域 ↵","Use Area ↵"),#selector(recordMode))] : [button(L("提取文字","Extract Text"),#selector(extractText)),button(L("复制","Copy"),#selector(copyImage)),button("AirDrop",#selector(airDrop)),button(L("下载 ▾","Save ▾"),#selector(downloadMenu(_:))),button(L("取消","Cancel"),#selector(cancel)),button(L("完成 ↵","Done ↵"),#selector(copyImage),identifier:"done")]
-        let separator=NSBox();separator.boxType = .separator;separator.widthAnchor.constraint(equalToConstant:1).isActive=true;separator.heightAnchor.constraint(equalToConstant:20).isActive=true
-        let views:[NSView]=recordingSelection ? buttons : Array(buttons.prefix(4))+[separator]+Array(buttons.suffix(2))
-        let stack=NSStackView(views:views);stack.spacing=10;stack.orientation = .horizontal;stack.alignment = .centerY
-        stack.translatesAutoresizingMaskIntoConstraints=false;toolbar!.contentView!.addSubview(stack)
-        NSLayoutConstraint.activate([stack.centerXAnchor.constraint(equalTo:toolbar!.contentView!.centerXAnchor),stack.centerYAnchor.constraint(equalTo:toolbar!.contentView!.centerYAnchor)])
-        toolbarSize.width=ceil(stack.fittingSize.width)+32
-        toolbar?.setContentSize(toolbarSize)
-        let modes=NSStackView(views:recordingSelection ? [NSTextField(labelWithString:L("框选录制区域 · 单个显示器","Select recording area · One display"))] : [button(L("截图","Screenshot"),#selector(screenshotMode)),button(L("屏幕录制","Screen Recording"),#selector(recordMode))])
-        modes.spacing=18
-        let modeWidth=max(260,ceil(modes.fittingSize.width)+36)
-        modebar=bar(.init(width:modeWidth,height:42))
-        modes.frame = .init(x:18,y:7,width:modeWidth-36,height:28);modebar!.contentView!.addSubview(modes)
-        let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main
-        if let screen=screen{modebar!.setFrameOrigin(.init(x:screen.visibleFrame.midX-modeWidth/2,y:screen.visibleFrame.maxY-56))}
-        modebar?.orderFrontRegardless()
+        let available=snapshots.map{visibleArea($0.frame).width}.min() ?? 800
+        let cancelButton=button(L("取消","Cancel"),#selector(cancel))
+        let modes:NSStackView
+        let actions:NSStackView
+        if recordingSelection {
+            modes=row([NSTextField(labelWithString:L("框选录制区域 · 单个显示器","Select recording area · One display"))])
+            actions=row([cancelButton,button(L("使用此区域 ↵","Use Area ↵"),#selector(recordMode))])
+        } else {
+            let capture=button(L("截图","Screenshot"),#selector(screenshotMode),symbol:"viewfinder")
+            capture.toolTip=L("清除选区，重新框选","Clear the selection to draw a new one")
+            capture.setButtonType(.pushOnPushOff);capture.state = .on
+            capture.showsBorderOnlyWhileMouseInside=false
+            let record=button(L("屏幕录制","Screen Recording"),#selector(recordMode),symbol:"record.circle")
+            let scope=NSTextField(labelWithString:"")
+            scope.font = .systemFont(ofSize:12,weight:.medium)
+            scope.setAccessibilityIdentifier("snapliq.selection.scope")
+            scopeLabel=scope
+            let hints=[L("当前屏幕 · 拖动框选","Current screen · Drag to select"),L("当前选区","Selection"),L("请点选窗口","Select a window")]
+            let hintWidth=hints.map{($0 as NSString).size(withAttributes:[.font:scope.font!]).width}.max() ?? 0
+            scope.alignment = .center
+            scope.widthAnchor.constraint(equalToConstant:ceil(hintWidth)+4).isActive=true
+            let modeRow=row([capture,record],spacing:8)
+            if modeRow.fittingSize.width+hintWidth+54<=available {
+                modes=row([modeRow,divider(),scope],spacing:8)
+            } else {
+                modes=NSStackView(views:[modeRow,scope]);modes.orientation = .vertical
+                modes.alignment = .centerX;modes.spacing=4
+            }
+            let icons=available>=700
+            let extract=button(L("提取文字","Extract Text"),#selector(extractText),symbol:icons ? "text.viewfinder":nil)
+            let copy=button(L("复制","Copy"),#selector(copyImage),symbol:icons ? "doc.on.doc":nil)
+            let air=button("AirDrop",#selector(airDrop),symbol:icons ? "square.and.arrow.up":nil)
+            let saveNow=button(L("保存","Save"),#selector(save),symbol:icons ? "square.and.arrow.down":nil)
+            let options=button("",#selector(downloadMenu(_:)),identifier:"saveOptions",symbol:"chevron.down")
+            options.setAccessibilityLabel(L("保存选项","Save options"))
+            options.widthAnchor.constraint(greaterThanOrEqualToConstant:26).isActive=true
+            options.toolTip=L("保存选项与默认保存位置","Save options and default folder")
+            let saveElsewhere=button(L("另存为…","Save As…"),#selector(saveAs),symbol:icons ? "pencil.line":nil)
+            let done=button(L("完成 ↵","Done ↵"),#selector(copyImage),identifier:"done")
+            done.showsBorderOnlyWhileMouseInside=false
+            copy.toolTip=L("复制图片 ⌘C","Copy image ⌘C")
+            saveNow.toolTip=L("保存到默认文件夹 ⌘S","Save to default folder ⌘S")
+            saveElsewhere.toolTip=L("选择保存位置 ⇧⌘S","Choose a location ⇧⌘S")
+            let first:[NSView]=[extract,copy,air]
+            let second:[NSView]=[row([saveNow,options],spacing:0),saveElsewhere,divider(),cancelButton,done]
+            let single=row(first+[divider()]+second)
+            if single.fittingSize.width+24<=available {actions=single}
+            else {
+                single.views.forEach{single.removeView($0)}
+                let lower=row(second)
+                var rows=[row(first),lower]
+                if lower.fittingSize.width+24>available {
+                    lower.views.forEach{lower.removeView($0)}
+                    rows=[rows[0],row(Array(second.prefix(2))),row([cancelButton,done])]
+                }
+                actions=NSStackView(views:rows)
+                actions.orientation = .vertical;actions.alignment = .centerX;actions.spacing=4
+            }
+            exportButtons=[extract,copy,air,saveNow,options,saveElsewhere,done]
+            modeButtons=[capture,record]
+        }
+        let fit=actions.fittingSize
+        toolbarSize=NSSize(width:ceil(fit.width)+24,height:max(44,ceil(fit.height)+16))
+        let panel=bar(toolbarSize);toolbar=panel
+        panel.setAccessibilityIdentifier("snapliq.selection.actions")
+        center(actions,in:panel);actionStack=actions
+        let status=NSTextField(labelWithString:"")
+        status.font = .systemFont(ofSize:13,weight:.medium)
+        status.setAccessibilityIdentifier("snapliq.selection.progress")
+        let abort=button(L("取消","Cancel"),#selector(cancel),identifier:"cancelSave")
+        let progress=row([status,abort],spacing:16)
+        progress.isHidden=true;center(progress,in:panel)
+        progressStack=progress;progressLabel=status;cancelSaveButton=abort
+        let modePanel=bar(.init(width:ceil(modes.fittingSize.width)+28,height:max(44,ceil(modes.fittingSize.height)+16)))
+        modebar=modePanel;modePanel.setAccessibilityIdentifier("snapliq.selection.modes")
+        center(modes,in:modePanel)
+        updateSaveState()
     }
     @objc private func languageChanged(){
-        guard !windows.isEmpty else{return}
-        let toolbarVisible=toolbar?.isVisible ?? false,modeVisible=modebar?.isVisible ?? false
+        guard !finished else{return}
         toolbar?.close();modebar?.close();buildBars();refresh()
-        if suspended || !toolbarVisible{toolbar?.orderOut(nil)}
-        if suspended || !modeVisible{modebar?.orderOut(nil)}
+    }
+    private func updateSaveState(){
+        let saving=saveStage != nil
+        actionStack?.isHidden=saving
+        progressStack?.isHidden = !saving
+        progressLabel?.stringValue=saveStage == .writing ? L("正在保存图片…","Saving image…"):L("正在生成文件名…","Preparing filename…")
+        cancelSaveButton?.isHidden=saveStage == .writing
+        modeButtons.forEach{$0.isEnabled = !saving}
+    }
+    /// A hover outline is just a suggestion. An unconfirmed window must never
+    /// replace the intended display or expand a window-only request to full screen.
+    var exportRect:CGRect? {
+        guard !recordingSelection else{return nil}
+        return selection ?? (mode == .region ? activeFrame:nil)
+    }
+    private func visibleArea(_ frame:CGRect) -> CGRect {
+        let visible=NSScreen.screens.first(where:{$0.frame==frame})?.visibleFrame ?? frame
+        return visible.insetBy(dx:8,dy:8)
     }
     func refresh(){
         for w in windows{w.contentView?.needsDisplay=true}
-        guard !suspended else{return}
+        guard !suspended,!finished,let activeFrame,let modebar,let toolbar else{return}
+        let selectedDisplay=selection.flatMap{rect in
+            snapshots.max(by:{$0.frame.intersection(rect).area < $1.frame.intersection(rect).area})
+        }
+        let screen=visibleArea(selectedDisplay?.frame ?? activeFrame)
+        let origin=CGPoint(x:floor(screen.midX-modebar.frame.width/2),y:screen.maxY-modebar.frame.height-6)
+        if modebar.frame.origin != origin{modebar.setFrameOrigin(origin)}
+        if !barsHidden && !modebar.isVisible{modebar.orderFrontRegardless()}
+        scopeLabel?.stringValue=selection != nil ? L("当前选区","Selection") :
+            (mode == .window ? L("请点选窗口","Select a window"):L("当前屏幕 · 拖动框选","Current screen · Drag to select"))
+        exportButtons.forEach{$0.isEnabled=exportRect != nil}
+        if barsHidden || dragging || (recordingSelection && selection==nil) {
+            toolbar.orderOut(nil)
+            if barsHidden{modebar.orderOut(nil)}
+            return
+        }
+        let target:CGRect
         if let s=selection {
-            let screen=NSScreen.screens.max(by:{$0.frame.intersection(s).area < $1.frame.intersection(s).area})
-            if let visible=screen?.visibleFrame.insetBy(dx:8,dy:8) {
-                let r=CGRect(sl_toolbar(s.sl,visible.sl,Double(toolbarSize.width),Double(toolbarSize.height),12));toolbar?.setFrame(r,display:true)
+            var r=CGRect(sl_toolbar(s.sl,screen.sl,toolbarSize.width,toolbarSize.height,12))
+            if r.intersects(modebar.frame.insetBy(dx:-4,dy:-4)) {
+                r.origin.y=max(screen.minY,modebar.frame.minY-toolbarSize.height-8)
             }
-            toolbar?.orderFrontRegardless()
-        }else{toolbar?.orderOut(nil)}
+            target=r
+        } else {
+            target=CGRect(x:floor(screen.midX-toolbarSize.width/2),y:modebar.frame.minY-toolbarSize.height-8,
+                          width:toolbarSize.width,height:toolbarSize.height)
+        }
+        if toolbar.frame != target{toolbar.setFrame(target,display:true)}
+        if !toolbar.isVisible{toolbar.orderFrontRegardless()}
     }
     func down(at p:CGPoint){
-        guard !exporting else{return}
+        guard !exporting,!suspended,!finished else{return}
+        if let frame=snapshots.first(where:{$0.frame.contains(p)})?.frame{activeFrame=frame}
         startPoint=p;original=selection;dragging=false;handle = -1;moving=false
         if let s=selection {
             handle=sl_handle(s.sl,p.sl,9)
@@ -188,7 +328,7 @@ final class SelectionSession:NSObject {
         }
     }
     func drag(to p:CGPoint){
-        guard !exporting else{return}
+        guard !exporting,!suspended,!finished else{return}
         if hypot(p.x-startPoint.x,p.y-startPoint.y)<3 && !dragging{return}
         dragging=true;candidate=nil
         if let s=original,handle>=0 {
@@ -202,25 +342,33 @@ final class SelectionSession:NSObject {
         for w in windows{w.contentView?.needsDisplay=true}
     }
     func up(at p:CGPoint){
-        if !dragging,selection==nil,let candidate=candidate{selection=candidate.intersection(bounds)}
+        guard !exporting,!suspended,!finished else{return}
+        if !dragging,selection==nil,let candidate,candidate.contains(p){selection=candidate.intersection(bounds)}
+        dragging=false;barsHidden=false
         if let s=selection,s.width<1||s.height<1{selection=nil}
         refresh()
     }
     func hover(at p:CGPoint){
-        guard selection==nil,!dragging,!suspended else{return}
+        guard selection==nil,!dragging,!suspended,!exporting,!finished else{return}
+        if let next=snapshots.first(where:{$0.frame.contains(p)})?.frame,next != activeFrame {
+            activeFrame=next;refresh()
+        }
         smart?.hit(p){ [weak self] next in
-            guard let self=self,self.selection==nil,!self.dragging,!self.suspended else{return}
+            guard let self=self,self.selection==nil,!self.dragging,!self.suspended,!self.exporting,!self.finished else{return}
             if next != self.candidate{self.candidate=next;self.refresh()}
         }
     }
     func key(_ e:NSEvent){
-        guard !suspended,!exporting else{return}
+        guard !suspended,!finished else{return}
         if e.keyCode==53{cancel();return}
+        guard !exporting,!dragging else{return}
         if e.keyCode==36 || e.keyCode==76{recordingSelection ? recordMode():copyImage();return}
         if recordingSelection,e.modifierFlags.contains(.command){return}
         if e.modifierFlags.contains(.command),e.charactersIgnoringModifiers=="c"{copyImage();return}
-        if e.modifierFlags.contains(.command),e.charactersIgnoringModifiers=="s"{save();return}
-        if e.charactersIgnoringModifiers=="h"{toolbar?.isVisible==true ? toolbar?.orderOut(nil):refresh();return}
+        if e.modifierFlags.contains(.command),e.charactersIgnoringModifiers?.lowercased()=="s"{
+            e.modifierFlags.contains(.shift) ? saveAs():save();return
+        }
+        if e.charactersIgnoringModifiers=="h"{barsHidden.toggle();refresh();return}
         guard var r=selection else{return}
         let step:CGFloat=e.modifierFlags.contains(.shift) ? 10:1
         switch e.keyCode {
@@ -236,20 +384,22 @@ final class SelectionSession:NSObject {
         suspended=true;windows.forEach{$0.orderOut(nil)};toolbar?.orderOut(nil);modebar?.orderOut(nil)
     }
     private func restoreAfterDialog(){
-        suspended=false;windows.forEach{$0.orderFrontRegardless()};windows.first?.makeKey();modebar?.orderFrontRegardless();refresh()
+        guard !finished else{return}
+        suspended=false;windows.forEach{$0.orderFrontRegardless()};windows.first?.makeKey();refresh()
     }
     private func failure(_ error:Error){hideForDialog();showError(error.localizedDescription);restoreAfterDialog()}
     @objc func copyImage(){
-        guard !exporting,let r=selection else{return}
+        guard !exporting,!suspended,!finished,let r=exportRect else{return}
         exporting=true;let t=now()
         do{
             let image=try CaptureBackend.crop(r,from:snapshots)
-            try CaptureBackend.copy(image)
+            try copyToClipboard(image)
             Metrics.shared.write("clipboard_complete",["session":sessionID,"ms":(now()-t)*1000,"width":image.width,"height":image.height])
             finish(L("已复制图片","Image copied"))
         }catch{exporting=false;failure(error)}
     }
     @objc func downloadMenu(_ sender:NSButton){
+        guard !exporting,!suspended,!finished else{return}
         let m=NSMenu()
         for (title,action) in [(L("保存","Save"),#selector(save)),(L("另存为…","Save As…"),#selector(saveAs)),(L("默认保存位置设置…","Default Save Folder…"),#selector(chooseFolder))]{
             let item=NSMenuItem(title:title,action:action,keyEquivalent:"");item.target=self;m.addItem(item)
@@ -259,27 +409,64 @@ final class SelectionSession:NSObject {
     @objc func chooseFolder(){
         hideForDialog();_ = onChooseFolder?();restoreAfterDialog()
     }
-    @objc func save(){
-        guard let r=selection,!exporting else{return}
+    @objc func save(){beginSave(asNew:false)}
+    @objc func saveAs(){beginSave(asNew:true)}
+    private func beginSave(asNew:Bool){
+        guard let rect=exportRect,!exporting,!suspended,!finished else{return}
         var folder=Preferences.shared.folderURL
-        if folder==nil{hideForDialog();folder=onChooseFolder?();restoreAfterDialog()}
-        guard let folder=folder else{return}
+        if !asNew && folder==nil {
+            hideForDialog();folder=onChooseFolder?();restoreAfterDialog()
+            guard folder != nil,!finished else{return}
+        }
+        let image:CGImage
+        do{image=try CaptureBackend.crop(rect,from:snapshots)}
+        catch{failure(error);return}
         exporting=true
-        do{let image=try CaptureBackend.crop(r,from:snapshots);_ = try CaptureBackend.save(image,to:folder);finish(L("已保存图片","Image saved"))}
-        catch{exporting=false;failure(CaptureFailure.message(L("保存失败：\(error.localizedDescription)\n请检查文件夹权限、磁盘空间，或使用另存为。","Unable to save: \(error.localizedDescription)\nCheck folder permissions and disk space, or use Save As.")))}
+        if barsHidden{barsHidden=false;refresh()}
+        saveStage = .naming;updateSaveState()
+        let enabled=Preferences.shared.smartScreenshotNames
+        let destination=folder
+        let date=Date()
+        DispatchQueue.global(qos:.userInitiated).async{[weak self] in
+            let name=ScreenshotNaming.suggestedName(for:image,enabled:enabled,date:date)
+            DispatchQueue.main.async{[weak self] in
+                guard let self,!self.finished,self.saveStage == .naming else{return}
+                let target:URL
+                if asNew {
+                    self.hideForDialog()
+                    guard let url=self.chooseSaveURL(destination,name),!self.finished else{
+                        self.resetSave();self.restoreAfterDialog();return
+                    }
+                    target=url
+                } else if let destination {target=destination.appendingPathComponent(name)}
+                else{self.resetSave();return}
+                self.write(image,to:target)
+            }
+        }
     }
-    @objc func saveAs(){
-        guard let r=selection,!exporting else{return}
-        hideForDialog()
-        let panel=NSSavePanel();panel.title=L("保存截图","Save Screenshot");panel.nameFieldStringValue="Snapliq.png";panel.allowedContentTypes=[.png];panel.canCreateDirectories=true
-        panel.directoryURL=Preferences.shared.folderURL
-        let response=panel.runModal()
-        guard response == .OK,let url=panel.url else{restoreAfterDialog();return}
-        exporting=true
-        do{let image=try CaptureBackend.crop(r,from:snapshots);try CaptureBackend.png(image).write(to:url,options:.atomic);finish(L("已保存图片","Image saved"))}
-        catch{exporting=false;showError(error.localizedDescription);restoreAfterDialog()}
+    private func resetSave(){exporting=false;saveStage=nil;updateSaveState()}
+    private func write(_ image:CGImage,to url:URL){
+        saveStage = .writing;updateSaveState()
+        DispatchQueue.global(qos:.userInitiated).async{[weak self] in
+            let result=Result{try CaptureBackend.save(image,to:url.deletingLastPathComponent(),fileName:url.lastPathComponent)}
+            DispatchQueue.main.async{[weak self] in
+                guard let self,!self.finished else{return}
+                self.resetSave()
+                switch result {
+                case .success:self.finish(L("已保存图片","Image saved"))
+                case .failure(let error):
+                    self.failure(CaptureFailure.message(L("保存失败：\(error.localizedDescription)\n请检查磁盘连接、文件夹权限或剩余空间，也可以选择其他位置。","Unable to save: \(error.localizedDescription)\nCheck the drive connection, folder permissions and free space, or choose another location.")))
+                }
+            }
+        }
     }
-    @objc private func screenshotMode(){}
+    @objc private func screenshotMode(){
+        guard !exporting,!suspended,!finished else{return}
+        modeButtons.first?.state = .on
+        if let frame=snapshots.first(where:{$0.frame.contains(NSEvent.mouseLocation)})?.frame{activeFrame=frame}
+        mode = .region;selection=nil;candidate=nil;barsHidden=false
+        refresh()
+    }
     @objc private func recordMode(){
         guard !exporting,!suspended,let action=onRecord else{return}
         if recordingSelection && selection==nil{NSSound.beep();return}
@@ -291,7 +478,7 @@ final class SelectionSession:NSObject {
         }catch{failure(error)}
     }
     @objc private func extractText(){
-        guard let r=selection,!exporting,!suspended,let presentOCR=onExtractText else{return}
+        guard let r=exportRect,!exporting,!suspended,!finished,let presentOCR=onExtractText else{return}
         do {
             let image=try CaptureBackend.crop(r,from:snapshots)
             finish(nil)
@@ -299,7 +486,7 @@ final class SelectionSession:NSObject {
         }catch{failure(error)}
     }
     @objc private func airDrop(){
-        guard let r=selection,!exporting else{return}
+        guard let r=exportRect,!exporting,!suspended,!finished else{return}
         do {
             let image=try CaptureBackend.crop(r,from:snapshots);hideForDialog()
             let transfer=AirDropTransfer();self.transfer=transfer
@@ -309,9 +496,10 @@ final class SelectionSession:NSObject {
             }
         }catch{failure(error)}
     }
-    @objc func topologyChanged(){finish(L("显示器变化或系统即将休眠，截图已取消","Capture cancelled because a display changed or the Mac is going to sleep."))}
-    @objc func cancel(){finish(nil)}
+    @objc func topologyChanged(){if saveStage == .writing{hideForDialog();return};finish(L("显示器变化或系统即将休眠，截图已取消","Capture cancelled because a display changed or the Mac is going to sleep."))}
+    @objc func cancel(){if saveStage != .writing{finish(nil)}}
     func finish(_ message:String?){
+        guard !finished else{return};finished=true
         smart?.cancel();smart=nil;onExtractText=nil;onRecord=nil;transfer=nil
         NotificationCenter.default.removeObserver(self);NSWorkspace.shared.notificationCenter.removeObserver(self)
         windows.forEach{$0.orderOut(nil);$0.close()};windows.removeAll()

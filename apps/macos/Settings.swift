@@ -111,6 +111,13 @@ final class SettingsController:NSWindowController,NSWindowDelegate {
         folder.lineBreakMode = .byTruncatingMiddle;folder.font = .systemFont(ofSize:12);folder.textColor = .secondaryLabelColor
         folder.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         let files=NSStackView(views:[choose,folder]);files.spacing=12;root.addArrangedSubview(files);files.widthAnchor.constraint(equalTo:root.widthAnchor).isActive=true
+        let naming=translatedCheckbox("按画面内容自动命名截图","Name screenshots from their content",action:#selector(toggleNaming(_:)))
+        naming.state=Preferences.shared.smartScreenshotNames ? .on:.off
+        naming.setAccessibilityIdentifier("snapliq.settings.smartScreenshotNames")
+        root.addArrangedSubview(naming)
+        let namingHint=translatedLabel("保存时在本机识别标题或画面主题。文件名可能包含截图里的文字，关闭后只使用应用名和时间。","Titles and subjects are recognized on this Mac when saving. Names may include visible text. Turn off to use the app name and time.",wrapping:true)
+        namingHint.font = .systemFont(ofSize:12);namingHint.textColor = .secondaryLabelColor
+        namingHint.preferredMaxLayoutWidth=480;root.addArrangedSubview(namingHint)
         permission.font = .systemFont(ofSize:12);root.addArrangedSubview(permission)
         let capture=translatedButton("开始截图","Take screenshot",action:#selector(captureAction));capture.bezelStyle = .rounded
         let record=translatedButton("快速录屏","Quick recording",action:#selector(quickRecordAction));record.bezelStyle = .rounded
@@ -141,6 +148,7 @@ final class SettingsController:NSWindowController,NSWindowDelegate {
     private func translatedCheckbox(_ chinese:String,_ english:String,action:Selector)->NSButton{
         let button=NSButton(checkboxWithTitle:L(chinese,english),target:self,action:action);bindTitle(button,chinese,english);return button
     }
+    @objc private func toggleNaming(_ sender:NSButton){Preferences.shared.smartScreenshotNames=sender.state == .on}
     @objc private func softwareUpdates(){onSoftwareUpdates?()}
     @objc private func changeLanguage(){Localization.shared.language=language.indexOfSelectedItem==1 ? .english:.chinese}
     @objc private func languageChanged(){refresh()}

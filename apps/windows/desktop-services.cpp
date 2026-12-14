@@ -1,4 +1,5 @@
 #include "desktop-services.h"
+#include "snapliq_core.h"
 #include "localization.h"
 #include <algorithm>
 #include <dwmapi.h>
@@ -8,6 +9,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Ocr.h>
+#include <winrt/Windows.Media.FaceAnalysis.h>
 #include <winrt/Windows.Globalization.h>
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Security.Cryptography.h>
@@ -43,17 +45,9 @@ RECT controlCandidate(HWND window,POINT point){
  }
  return best;
 }
-std::wstring recognizeText(const Image& original){
- using namespace winrt::Windows::Media::Ocr;
+static winrt::Windows::Graphics::Imaging::SoftwareBitmap scaledBitmap(const Image& original,int limit){
  using namespace winrt::Windows::Graphics::Imaging;
  using winrt::Windows::Security::Cryptography::CryptographicBuffer;
- OcrEngine engine{nullptr};
- for(auto const& language:OcrEngine::AvailableRecognizerLanguages()){
-  auto tag=std::wstring(language.LanguageTag());if(tag.rfind(L"zh",0)==0){engine=OcrEngine::TryCreateFromLanguage(language);break;}
- }
- if(!engine)engine=OcrEngine::TryCreateFromUserProfileLanguages();
- if(!engine)throw winrt::hresult_error(E_FAIL,tr(L"请在 Windows 设置中安装中文或英文 OCR 语言包。",L"Install an English or Chinese OCR language pack in Windows Settings."));
- const int limit=int(OcrEngine::MaxImageDimension());
  double scale=std::min(1.0,double(limit)/std::max(original.width,original.height));
  const int width=std::max(1,int(original.width*scale)),height=std::max(1,int(original.height*scale));
  std::vector<uint8_t> pixels(size_t(width)*height*4);
@@ -63,8 +57,58 @@ std::wstring recognizeText(const Image& original){
  }
  SoftwareBitmap bitmap(BitmapPixelFormat::Bgra8,width,height,BitmapAlphaMode::Premultiplied);
  bitmap.CopyFromBuffer(CryptographicBuffer::CreateFromByteArray(pixels));
+ return bitmap;
+}
+static std::wstring portraitTitle(const Image& image){
+ using namespace winrt::Windows::Media::FaceAnalysis;
+ using namespace winrt::Windows::Graphics::Imaging;
+ if(!FaceDetector::IsSupported()||!FaceDetector::IsBitmapPixelFormatSupported(BitmapPixelFormat::Gray8))return {};
+ auto detector=FaceDetector::CreateAsync().get();
+ auto bitmap=SoftwareBitmap::Convert(scaledBitmap(image,960),BitmapPixelFormat::Gray8,BitmapAlphaMode::Ignore);
+ auto faces=detector.DetectFacesAsync(bitmap).get();
+ int count=0;
+ for(auto const& face:faces)if(face.FaceBox().Height>=bitmap.PixelHeight()*0.15)++count;
+ if(!count)return {};
+ return count==1?tr(L"人像",L"Portrait"):tr(L"合影",L"Group photo");
+}
+static std::wstring scanText(const Image& original,bool titleOnly){
+ using namespace winrt::Windows::Media::Ocr;
+ OcrEngine engine{nullptr};
+ for(auto const& language:OcrEngine::AvailableRecognizerLanguages()){
+  auto tag=std::wstring(language.LanguageTag());if(tag.rfind(L"zh",0)==0){engine=OcrEngine::TryCreateFromLanguage(language);break;}
+ }
+ if(!engine)engine=OcrEngine::TryCreateFromUserProfileLanguages();
+ if(!engine)throw winrt::hresult_error(E_FAIL,tr(L"请在 Windows 设置中安装中文或英文 OCR 语言包。",L"Install an English or Chinese OCR language pack in Windows Settings."));
+ const int limit=std::min(titleOnly?1800:INT_MAX,int(OcrEngine::MaxImageDimension()));
+ auto bitmap=scaledBitmap(original,limit);
+ const int height=bitmap.PixelHeight();
  auto result=engine.RecognizeAsync(bitmap).get();
- std::wstring text;
- for(auto const& line:result.Lines()){if(!text.empty())text+=L"\r\n";text+=line.Text();}
+ std::wstring text;double best=0;
+ for(auto const& line:result.Lines()){
+  if(!titleOnly){if(!text.empty())text+=L"\r\n";text+=line.Text();continue;}
+  double top=height,tallest=0;
+  for(auto const& word:line.Words()){
+   const auto bounds=word.BoundingRect();
+   top=std::min(top,double(bounds.Y));tallest=std::max(tallest,double(bounds.Height));
+  }
+  char buffer[128]{};
+  auto score=sl_title_candidate(winrt::to_string(line.Text()).c_str(),tallest/height,top/height,1.0,buffer,sizeof(buffer));
+  if(score>best){text=winrt::to_hstring(std::string_view(buffer)).c_str();best=score;}
+ }
  return text;
+}
+
+std::wstring recognizeText(const Image& image){return scanText(image,false);}
+
+std::wstring screenshotName(const Image& image,bool smart,SYSTEMTIME time){
+ std::wstring title;
+ if(smart&&std::min(image.width,image.height)>=32){
+  // The optional language pack may be missing. Saving must still work offline.
+  try{title=scanText(image,true);}catch(const winrt::hresult_error&){}
+  if(title.empty())try{title=portraitTitle(image);}catch(const winrt::hresult_error&){}
+ }
+ wchar_t stamp[48]{};
+ swprintf_s(stamp,L"_%04d%02d%02d_%02d%02d%02d_%03d.png",time.wYear,time.wMonth,time.wDay,
+            time.wHour,time.wMinute,time.wSecond,time.wMilliseconds);
+ return (title.empty()?std::wstring(L"Snapliq"):title)+stamp;
 }

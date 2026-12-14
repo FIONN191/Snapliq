@@ -56,3 +56,10 @@ Windows `ctest` 新增 `windows_native_smoke`，调用生产 `capture.cpp` 的�
 同一测试调用生产 `recorder-video.h`：生成带行填充的非对称 BGRA 图案，经 Media Foundation 实际 H.264/MP4 编码和解码，检查四角颜色/方向、时间戳和两秒静止画面的结束帧。该测试不访问屏幕、麦克风或剪贴板，也不证明真实 WGC 或 WASAPI 设备通过。
 
 `scripts/build-windows.ps1 -Installer` 生成 EXE、安装器、免安装 ZIP、中文说明和 SHA256SUMS。附加 `-VerifyInstaller` 仅可在干净的 GitHub Actions runner 运行，安装到随机临时目录，核验已安装文件的版本与哈希，正常卸载并检查程序文件已移除。通过 CI 不等于 Windows 10/11 实机验收；首次真实使用仍需短片回放检查画面和两类声音。
+
+## 截图操作与自动命名
+
+- 运行 `zsh scripts/test-macos.sh` 验证共享标题筛选、坐标和 PNG 写入。Windows 使用同一个 C++ 标题测试。
+- 运行 `zsh scripts/test-screenshot-workflow-macos.sh` 用生成图片验证中英文标题、独立选区、负坐标显示器和并发同名写入。额外传入已挂载目录可验证其他卷。测试仅在指定目录中新建并清理独立的 UUID 子目录。
+- 加 `--ui` 还会短暂显示生成的截图界面，验证未框选操作、中英文、窄屏布局、取消、智能命名、另存为预填、编辑后防重名、独立剪贴板 PNG、提取文字后的遮罩关闭。测试使用独立偏好和受控的保存目标，不截取用户桌面或操作系统分享面板。
+- Windows 的 `windows_native_smoke` 覆盖同名编号和 WIC 解码，`windows_localization_ui` 对生成的操作栏检查命中范围、初始屏幕、选区和设置。仍需实机验证真实快捷键、系统保存对话框、OCR 语言包和外接硬盘。

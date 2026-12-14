@@ -10,3 +10,4 @@ Image cropImage(const Image&,RECT);
 void copyImage(HWND,const Image&);
 void saveImage(const Image&,const std::wstring&,bool overwrite);
 std::vector<uint8_t> encodePNG(const Image&);
+std::wstring saveUniqueImage(const Image&,const std::wstring& requested);

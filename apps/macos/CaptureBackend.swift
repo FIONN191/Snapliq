@@ -88,28 +88,61 @@ final class CaptureBackend {
         guard CGImageDestinationFinalize(dest) else{throw CaptureFailure.message(L("PNG 编码失败。","PNG encoding failed."))}
         return data as Data
     }
-    static func copy(_ image:CGImage)throws{
+    static func copy(_ image:CGImage,to board:NSPasteboard = .general)throws{
         let data=try png(image)
         let rep=NSBitmapImageRep(cgImage:image)
         let item=NSPasteboardItem();item.setData(data,forType:.png)
         if let tiff=rep.tiffRepresentation{item.setData(tiff,forType:.tiff)}
-        let board=NSPasteboard.general;board.clearContents()
+        board.clearContents()
         guard board.writeObjects([item]) else{throw CaptureFailure.message(L("系统剪贴板暂时不可用，请重试。","The system clipboard is temporarily unavailable. Try again."))}
     }
-    static func save(_ image:CGImage,to directory:URL)throws->URL {
+    static func screenshotName(title:String?,date:Date) -> String {
+        let formatter=DateFormatter()
+        formatter.locale=Locale(identifier:"en_US_POSIX")
+        formatter.dateFormat="yyyyMMdd_HHmmss_SSS"
+        return (title ?? Product.name)+"_"+formatter.string(from:date)+".png"
+    }
+    private static func numberedURL(_ url:URL,_ index:Int) -> URL {
+        if index==1{return url}
+        let stem=url.deletingPathExtension().lastPathComponent
+        return url.deletingLastPathComponent().appendingPathComponent(stem+"_\(index).png")
+    }
+    static func availableURL(_ url:URL) -> URL {
+        for index in 1...10000 {
+            let target=numberedURL(url,index)
+            if !FileManager.default.fileExists(atPath:target.path){return target}
+        }
+        return url.deletingLastPathComponent().appendingPathComponent(Product.name+"_"+UUID().uuidString+".png")
+    }
+    static func save(_ image:CGImage,to directory:URL,fileName:String?=nil)throws->URL {
+        let name=fileName ?? screenshotName(title:nil,date:Date())
+        guard !name.contains("/"),name.lowercased().hasSuffix(".png"),name.count>4 else{
+            throw CaptureFailure.message(L("请使用有效的 PNG 文件名。","Choose a valid PNG file name."))
+        }
+        let scoped=directory.startAccessingSecurityScopedResource()
+        defer{if scoped{directory.stopAccessingSecurityScopedResource()}}
         let data=try png(image),fm=FileManager.default
-        let formatter=DateFormatter();formatter.dateFormat="yyyy-MM-dd_HH-mm-ss"
-        let stem="Snapliq_"+formatter.string(from:Date())
+        let requested=directory.appendingPathComponent(name)
         let temp=directory.appendingPathComponent(".snapliq-"+UUID().uuidString+".png")
         try data.write(to:temp,options:.withoutOverwriting)
         defer{try? fm.removeItem(at:temp)}
-        for n in 0..<10000{
-            let name=stem+(n==0 ? "":"_\(n)")+".png",target=directory.appendingPathComponent(name)
-            do{try fm.moveItem(at:temp,to:target);return target}
-            catch{
-                if fm.fileExists(atPath:target.path){continue}
-                throw error
+        var exclusiveRename=true
+        for index in 1...10000 {
+            let target=numberedURL(requested,index)
+            if exclusiveRename {
+                if renamex_np(temp.path,target.path,UInt32(RENAME_EXCL))==0 {return target}
+                let code=errno
+                if code==EEXIST || code==EISDIR {continue}
+                // Some removable/network filesystems do not support exclusive rename.
+                guard code==ENOTSUP || code==EINVAL || code==ENOSYS else{
+                    throw POSIXError(POSIXErrorCode(rawValue:code) ?? .EIO)
+                }
+                exclusiveRename=false
             }
+            do {
+                try data.write(to:target,options:.withoutOverwriting)
+                return target
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {continue}
         }
         throw CaptureFailure.message(L("同名文件过多，请使用另存为。","Too many files share this name. Use Save As."))
     }

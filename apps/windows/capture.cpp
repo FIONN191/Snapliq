@@ -14,6 +14,7 @@
 #include <memory>
 #include <condition_variable>
 #include <chrono>
+#include <filesystem>
 #include <stdexcept>
 #include <cstring>
 #include <algorithm>
@@ -119,13 +120,25 @@ void copyImage(HWND owner,const Image& image){
  bool pngOK=SetClipboardData(RegisterClipboardFormat(L"PNG"),encoded)!=nullptr;if(!pngOK)GlobalFree(encoded);CloseClipboard();
  if(!ok&&!pngOK)throw winrt::hresult_error(E_FAIL,tr(L"写入剪贴板失败。",L"Clipboard write failed."));
 }
-void saveImage(const Image& image,const std::wstring& path,bool overwrite){
+static std::wstring writePNG(const Image& image,const std::filesystem::path& path,bool overwrite,bool numberCollisions){
  auto png=encodePNG(image);GUID id;check_hresult(CoCreateGuid(&id));wchar_t guid[40];StringFromGUID2(id,guid,40);
- auto temp=path+L"."+guid+L".tmp";
+ auto temp=path.parent_path()/(std::wstring(L".snapliq-")+guid+L".tmp");
  auto file=CreateFile(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
  if(file==INVALID_HANDLE_VALUE)throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
  DWORD written=0;bool ok=WriteFile(file,png.data(),static_cast<DWORD>(png.size()),&written,nullptr)&&written==png.size();
  if(ok)ok=FlushFileBuffers(file)!=FALSE;CloseHandle(file);
  if(!ok){DeleteFile(temp.c_str());throw winrt::hresult_error(E_FAIL,tr(L"文件写入失败，请检查磁盘空间和访问权限。",L"File write failed. Check disk space and access."));}
- if(!MoveFileEx(temp.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH|(overwrite?MOVEFILE_REPLACE_EXISTING:0))){auto error=GetLastError();DeleteFile(temp.c_str());throw hresult_error(HRESULT_FROM_WIN32(error));}
+ // One encode and one temporary file per image. Let the filesystem decide
+ // case-insensitive collisions atomically, including on removable drives.
+ try {
+  for(int i=1;i<=10000;++i){
+   auto target=i==1?path:path.parent_path()/(path.stem().wstring()+L"_"+std::to_wstring(i)+path.extension().wstring());
+   if(MoveFileEx(temp.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH|(overwrite?MOVEFILE_REPLACE_EXISTING:0)))return target.wstring();
+   DWORD code=GetLastError();
+   if(!numberCollisions||(code!=ERROR_ALREADY_EXISTS&&code!=ERROR_FILE_EXISTS))throw hresult_error(HRESULT_FROM_WIN32(code));
+  }
+  throw hresult_error(E_FAIL,tr(L"同名文件过多，请选择其他保存位置。",L"Too many files share this name. Choose another folder."));
+ }catch(...){DeleteFile(temp.c_str());throw;}
 }
+void saveImage(const Image& image,const std::wstring& path,bool overwrite){writePNG(image,path,overwrite,false);}
+std::wstring saveUniqueImage(const Image& image,const std::wstring& path){return writePNG(image,path,false,true);}

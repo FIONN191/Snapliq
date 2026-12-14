@@ -180,6 +180,14 @@ void checkImagesAndSaving() {
         saveImage(original, (directory.path / L"missing" / L"image.png").wstring(), false);
     }, "Unavailable destination must report failure");
     expect(fileCount(directory.path) == 1, "Failed destination changed the parent directory");
+    for(int i=2;i<=14;++i){
+        auto target=saveUniqueImage(original,path.wstring());
+        auto expected=directory.path/(path.stem().wstring()+L"_"+std::to_wstring(i)+L".png");
+        expect(target==expected.wstring(),"Save As must allocate a distinct numbered name");
+        expectImage(decodePNG(readFile(target)),original);
+    }
+    expectImage(decodePNG(readFile(path)),replacement);
+    expect(fileCount(directory.path)==14,"Unexpected file count after numbered saves");
 }
 
 struct Apartment {

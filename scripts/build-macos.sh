@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build/macos outputs
 clang++ -mmacosx-version-min=14.0 -std=c++20 -O2 -I core/include -c core/src/geometry.cpp -o .build/macos/geometry.o
+clang++ -mmacosx-version-min=14.0 -std=c++20 -O2 -I core/include -c core/src/screenshot_title.cpp -o .build/macos/title.o
 clang++ -mmacosx-version-min=14.0 -std=c++20 -O2 -I core/include tests/core_tests.cpp .build/macos/geometry.o -o .build/macos/core_tests
 .build/macos/core_tests
 VERSION="$(python3 -c 'import json; print(json.load(open("brand/product.json"))["version"])')"
@@ -32,7 +33,7 @@ if [[ -n "${SNAPLIQ_SPARKLE_DIST:-}${SNAPLIQ_UPDATE_FEED_URL:-}${SNAPLIQ_UPDATE_
   codesign --force "${SIGN_FLAGS[@]}" --sign "$SNAPLIQ_SIGNING_IDENTITY" "$FRAMEWORK"
 fi
 swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 -module-cache-path .build/macos/ModuleCache \
-  -import-objc-header core/include/snapliq_core.h apps/macos/*.swift .build/macos/geometry.o -lc++ \
+  -import-objc-header core/include/snapliq_core.h apps/macos/*.swift .build/macos/geometry.o .build/macos/title.o -lc++ \
   -framework AppKit -framework ScreenCaptureKit -framework Carbon -framework ImageIO -framework ServiceManagement -framework Vision -framework AVFoundation -framework CoreMedia -framework CoreAudio \
   "${GLASS_FLAGS[@]}" "${UPDATE_FLAGS[@]}" -o "$APP/Contents/MacOS/Snapliq"
 swiftc -swift-version 5 -O -target arm64-apple-macosx14.0 -module-cache-path .build/macos/ModuleCache apps/bridge-macos/main.swift -framework AppKit -o "$APP/Contents/MacOS/SnapliqBridge"

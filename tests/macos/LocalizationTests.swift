@@ -121,11 +121,16 @@ import AppKit
         defer{settingsWindow.close()}
         let language=try control(settingsWindow,"snapliq.settings.language",as:NSPopUpButton.self)
         let prefs=Preferences.shared
+        let naming=try control(settingsWindow,"snapliq.settings.smartScreenshotNames",as:NSButton.self)
+        try require(naming.state == .on && prefs.smartScreenshotNames,"Automatic screenshot naming must be on by default")
+        naming.performClick(nil)
+        try require(!prefs.smartScreenshotNames,"Turning off screenshot naming must persist")
         prefs.recordMicrophone=false;prefs.recordSystemAudio=true;prefs.orbSize=72
         language.selectItem(at:1)
         try require(language.sendAction(language.action,to:language.target),"Language menu action did not reach settings")
         try require(Localization.shared.language == .english && settings.window === settingsWindow,"Settings language action must refresh the same window immediately")
         try require(!prefs.recordMicrophone && prefs.recordSystemAudio && prefs.orbSize==72,"Settings refresh overwrote user preferences")
+        try require(naming.state == .off && naming.title=="Name screenshots from their content","Language change must preserve smart naming preference")
         try require(settingsWindow.title.contains("Settings"),"Settings window title did not switch to English")
         try renderSettings(settingsWindow,language:.english)
         let shortcut=try control(settingsWindow,"snapliq.settings.screenshotShortcut",as:ShortcutRecorder.self)

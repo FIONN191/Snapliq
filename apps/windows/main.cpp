@@ -24,8 +24,8 @@
 #include <chrono>
 #include <sstream>
 #include <cmath>
-constexpr UINT TRAY=WM_APP+1,CAPTURED=WM_APP+2,OCR_DONE=WM_APP+3,HIT_DONE=WM_APP+4,RECORD_DONE=WM_APP+5;
-constexpr int REGION=100,SCREEN=101,RESTORE=102,SETTINGS=103,QUIT=104,TODAY=105,HIDE=106,COPY=107,SAVE=108,SAVEAS=109,APPLYKEY=110,FOLDER=111,STARTUP=112,WINDOW=113,OCR=114,SMART=115,CONTROLS=116,RECORD=117,PAUSE_RECORD=118,STOP_RECORD=119,CONNECT_CHROME=120,APPLY_RECORD_KEY=121,QUICK_RECORD=122,ORB_SNAP=123,ORB_LOCK=124,ORB_SIZE=125,ORB_SIZE_LABEL=126,ORB_TOGGLE_LOCK=127,LANGUAGE=128;
+constexpr UINT TRAY=WM_APP+1,CAPTURED=WM_APP+2,OCR_DONE=WM_APP+3,HIT_DONE=WM_APP+4,RECORD_DONE=WM_APP+5,SAVE_READY=WM_APP+6;
+constexpr int REGION=100,SCREEN=101,RESTORE=102,SETTINGS=103,QUIT=104,TODAY=105,HIDE=106,COPY=107,SAVE=108,SAVEAS=109,APPLYKEY=110,FOLDER=111,STARTUP=112,WINDOW=113,OCR=114,SMART=115,CONTROLS=116,RECORD=117,PAUSE_RECORD=118,STOP_RECORD=119,CONNECT_CHROME=120,APPLY_RECORD_KEY=121,QUICK_RECORD=122,ORB_SNAP=123,ORB_LOCK=124,ORB_SIZE=125,ORB_SIZE_LABEL=126,ORB_TOGGLE_LOCK=127,LANGUAGE=128,SMART_NAMES=129,SAVE_MENU=130,CANCEL_SHOT=131,DONE_SHOT=132;
 const wchar_t* PREFS=L"Software\\Snapliq\\Development";
 DWORD readInt(const wchar_t* name,DWORD fallback){DWORD value=0,bytes=sizeof(value);return RegGetValue(HKEY_CURRENT_USER,PREFS,name,RRF_RT_REG_DWORD,nullptr,&value,&bytes)==ERROR_SUCCESS?value:fallback;}
 bool hasInt(const wchar_t* name){DWORD value=0,bytes=sizeof(value);return RegGetValue(HKEY_CURRENT_USER,PREFS,name,RRF_RT_REG_DWORD,nullptr,&value,&bytes)==ERROR_SUCCESS;}
@@ -37,6 +37,15 @@ RECT asRect(SLRect r){return {LONG(std::floor(r.x)),LONG(std::floor(r.y)),LONG(s
 struct HitResult{RECT rect;POINT point;unsigned generation;};
 struct OCRResult{unsigned generation=0;std::wstring text,error;};
 struct OCRRequest{unsigned generation=0;Image image;};
+enum class SaveStage { idle,naming,writing };
+struct SaveJob{
+ unsigned generation=0;
+ SaveStage stage=SaveStage::naming;
+ Image image;
+ bool smart=true,saveAs=false;
+ SYSTEMTIME time{};
+ std::wstring name,target,folder,error;
+};
 struct Result{unsigned generation=0;std::unique_ptr<Desktop> desktop;std::wstring error;};
 struct App {
  HWND host=nullptr,orb=nullptr,overlay=nullptr,settings=nullptr,hotkeyControl=nullptr,recordHotkeyControl=nullptr;
@@ -53,6 +62,10 @@ struct App {
  bool orbSnapToEdge=readInt(L"orbSnapToEdge",1)!=0,orbPositionLocked=readInt(L"orbPositionLocked",0)!=0,orbLayoutInProgress=false,settingsDpiChanging=false;
  int orbDiameter=orb_layout::diameter(int(readInt(L"orbSize",48))),settingsScrollOffset=0;
  std::unique_ptr<Desktop> desktop;Image dim;SLRect selection{},original{};POINT start{},orbStart{};RECT orbOrigin{};RECT bar{},modeBar{};
+ POINT activePoint{};bool barsHidden=false;
+ struct ActionBox{RECT rect;int id;};
+ std::vector<ActionBox> actionBoxes;
+ SaveStage saveStage=SaveStage::idle;std::thread saveWorker;
  std::wstring folder=readString(L"folder");
  void error(const std::wstring& text){if(overlay)ShowWindow(overlay,SW_HIDE);MessageBox(settings?settings:host,text.c_str(),PRODUCT_NAME,MB_OK|MB_ICONWARNING);if(overlay){ShowWindow(overlay,SW_SHOW);SetForegroundWindow(overlay);}}
  void report(const std::wstring& message){tray.uFlags=NIF_INFO;wcscpy_s(tray.szInfoTitle,PRODUCT_NAME);wcsncpy_s(tray.szInfo,message.c_str(),_TRUNCATE);tray.dwInfoFlags=NIIF_INFO;Shell_NotifyIcon(NIM_MODIFY,&tray);}
@@ -112,13 +125,13 @@ struct App {
  }
  void updateSettingsScroll(){
   if(!settings||settingsDpiChanging)return;RECT r;GetClientRect(settings,&r);
-  const int contentHeight=dip(settings,650),next=std::clamp(settingsScrollOffset,0,std::max(0,contentHeight-int(r.bottom)));
+  const int contentHeight=dip(settings,696),next=std::clamp(settingsScrollOffset,0,std::max(0,contentHeight-int(r.bottom)));
   SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS};info.nMin=0;info.nMax=contentHeight-1;info.nPage=UINT(std::max(1L,r.bottom));info.nPos=next;
   SetScrollInfo(settings,SB_VERT,&info,TRUE);
   if(next!=settingsScrollOffset){ScrollWindowEx(settings,0,settingsScrollOffset-next,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE|SW_ERASE);settingsScrollOffset=next;}
  }
  void scrollSettings(int requested){
-  RECT r;GetClientRect(settings,&r);const int next=std::clamp(requested,0,std::max(0,dip(settings,650)-int(r.bottom)));
+  RECT r;GetClientRect(settings,&r);const int next=std::clamp(requested,0,std::max(0,dip(settings,696)-int(r.bottom)));
   if(next==settingsScrollOffset)return;
   ScrollWindowEx(settings,0,settingsScrollOffset-next,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE|SW_ERASE);settingsScrollOffset=next;
   SetScrollPos(settings,SB_VERT,next,TRUE);UpdateWindow(settings);
@@ -159,18 +172,33 @@ struct App {
   if(!result->error.empty()){refreshOrb();error(result->error);return;}
   desktop=std::move(result->desktop);dim=desktop->image;
   for(size_t i=0;i<dim.bgra.size();i+=4){dim.bgra[i]=uint8_t(dim.bgra[i]*0.55);dim.bgra[i+1]=uint8_t(dim.bgra[i+1]*0.55);dim.bgra[i+2]=uint8_t(dim.bgra[i+2]*0.55);}
-  selected=false;selection={};candidateValid=false;
+  selected=false;selection={};candidateValid=false;dragging=false;barsHidden=false;
+  GetCursorPos(&activePoint);activePoint.x-=desktop->bounds.left;activePoint.y-=desktop->bounds.top;
   if(full){POINT p;GetCursorPos(&p);MONITORINFO info{sizeof(info)};GetMonitorInfo(MonitorFromPoint(p,MONITOR_DEFAULTTOPRIMARY),&info);
    selection={double(info.rcMonitor.left-desktop->bounds.left),double(info.rcMonitor.top-desktop->bounds.top),double(info.rcMonitor.right-info.rcMonitor.left),double(info.rcMonitor.bottom-info.rcMonitor.top)};selected=true;}
   overlay=CreateWindowEx(WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"SnapliqOverlay",PRODUCT_NAME,WS_POPUP,desktop->bounds.left,desktop->bounds.top,desktop->image.width,desktop->image.height,host,nullptr,GetModuleHandle(nullptr),nullptr);
   SetWindowDisplayAffinity(overlay,WDA_EXCLUDEFROMCAPTURE);ShowWindow(overlay,SW_SHOW);SetForegroundWindow(overlay);SetFocus(overlay);refreshOrb();
  }
  void closeCapture(){
-  ++generation;
+  ++generation;saveStage=SaveStage::idle;dragging=false;actionBoxes.clear();
   if(overlay){auto w=overlay;overlay=nullptr;DestroyWindow(w);}desktop.reset();dim={};selected=false;refreshOrb();
  }
- Image current(){if(!selected||!desktop)throw winrt::hresult_error(E_FAIL,tr(L"请先选择截图区域。",L"Select a region first."));return cropImage(desktop->image,asRect(selection));}
- std::wstring choosePath(bool directory){
+ bool canExport()const{return desktop&&(selected||!windowMode)&&!dragging&&saveStage==SaveStage::idle;}
+ MONITORINFO currentMonitor()const{
+  MONITORINFO info{sizeof(info)};
+  POINT location{desktop->bounds.left+activePoint.x,desktop->bounds.top+activePoint.y};
+  GetMonitorInfo(MonitorFromPoint(location,MONITOR_DEFAULTTONEAREST),&info);return info;
+ }
+ SLRect currentRect()const{
+  if(selected)return selection;
+  auto r=currentMonitor().rcMonitor;
+  return {double(r.left-desktop->bounds.left),double(r.top-desktop->bounds.top),double(r.right-r.left),double(r.bottom-r.top)};
+ }
+ Image current(){
+  if(!canExport())throw winrt::hresult_error(E_FAIL,tr(L"请先选择截图区域。",L"Select a region first."));
+  return cropImage(desktop->image,asRect(currentRect()));
+ }
+ std::wstring choosePath(bool directory,const std::wstring& name={}){
   if(overlay)ShowWindow(overlay,SW_HIDE);
   std::wstring result;
   try{
@@ -178,32 +206,65 @@ struct App {
     auto dialog=winrt::create_instance<IFileOpenDialog>(CLSID_FileOpenDialog);DWORD flags;dialog->GetOptions(&flags);dialog->SetOptions(flags|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM);
     if(SUCCEEDED(dialog->Show(settings?settings:host))){winrt::com_ptr<IShellItem> item;dialog->GetResult(item.put());PWSTR path;item->GetDisplayName(SIGDN_FILESYSPATH,&path);result=path;CoTaskMemFree(path);}
    }else{
-    auto dialog=winrt::create_instance<IFileSaveDialog>(CLSID_FileSaveDialog);COMDLG_FILTERSPEC filter{tr(L"PNG 图片",L"PNG image"),L"*.png"};dialog->SetFileTypes(1,&filter);dialog->SetDefaultExtension(L"png");dialog->SetFileName(L"Snapliq.png");
+    auto dialog=winrt::create_instance<IFileSaveDialog>(CLSID_FileSaveDialog);COMDLG_FILTERSPEC filter{tr(L"PNG 图片",L"PNG image"),L"*.png"};dialog->SetFileTypes(1,&filter);dialog->SetDefaultExtension(L"png");winrt::check_hresult(dialog->SetFileName(name.c_str()));
+    DWORD flags=0;winrt::check_hresult(dialog->GetOptions(&flags));
+    winrt::check_hresult(dialog->SetOptions((flags|FOS_FORCEFILESYSTEM)&~FOS_OVERWRITEPROMPT));
+    dialog->SetTitle(tr(L"保存截图（同名时自动编号）",L"Save screenshot (duplicates are numbered)"));
     if(!folder.empty()){winrt::com_ptr<IShellItem> dir;if(SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(),nullptr,IID_PPV_ARGS(dir.put()))))dialog->SetFolder(dir.get());}
     if(SUCCEEDED(dialog->Show(host))){winrt::com_ptr<IShellItem> item;dialog->GetResult(item.put());PWSTR path;item->GetDisplayName(SIGDN_FILESYSPATH,&path);result=path;CoTaskMemFree(path);}
    }
   }catch(const winrt::hresult_error& e){error(e.message().c_str());}
   if(overlay){ShowWindow(overlay,SW_SHOW);SetForegroundWindow(overlay);}return result;
  }
+ void runSaveJob(std::unique_ptr<SaveJob> job){
+  saveStage=job->stage;
+  if(overlay)InvalidateRect(overlay,nullptr,FALSE);
+  if(saveWorker.joinable())saveWorker.join();
+  saveWorker=std::thread([owner=host,job=std::move(job)]()mutable{
+   bool initialized=false;
+   try{
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);initialized=true;
+    if(job->stage==SaveStage::naming)job->name=screenshotName(job->image,job->smart,job->time);
+    else saveUniqueImage(job->image,job->target);
+   }catch(const winrt::hresult_error& e){job->error=e.message().c_str();}
+   catch(const std::exception& e){std::string m=e.what();job->error.assign(m.begin(),m.end());}
+   if(initialized)winrt::uninit_apartment();
+   auto result=job.release();
+   if(!PostMessage(owner,SAVE_READY,0,reinterpret_cast<LPARAM>(result)))delete result;
+  });
+ }
  void save(bool saveAs){
-  if(!selected)return;
+  if(!canExport())return;
   try{
-   if(saveAs){auto path=choosePath(false);if(path.empty())return;saveImage(current(),path,true);}
-   else{
-    if(folder.empty()){folder=choosePath(true);if(folder.empty())return;writeString(L"folder",folder);}
-    SYSTEMTIME t;GetLocalTime(&t);wchar_t stem[100];swprintf_s(stem,L"Snapliq_%04d-%02d-%02d_%02d-%02d-%02d",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond);
-    auto image=current();bool saved=false;
-    for(int i=0;i<10000;i++){
-     auto path=(std::filesystem::path(folder)/(std::wstring(stem)+(i?L"_"+std::to_wstring(i):L"")+L".png")).wstring();
-     try{saveImage(image,path,false);saved=true;break;}catch(const winrt::hresult_error& e){if(e.code()!=HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)&&e.code()!=HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))throw;}
-    }
-    if(!saved)throw winrt::hresult_error(E_FAIL,tr(L"同名文件过多，请选择其他保存位置。",L"Too many files with the same name. Choose another folder."));
+   if(!saveAs&&folder.empty()){
+    auto dir=choosePath(true);if(dir.empty()||!canExport())return;
+    folder=dir;writeString(L"folder",folder);
    }
-   closeCapture();report(tr(L"已保存图片",L"Image saved"));
-  }catch(const winrt::hresult_error& e){error(e.message().c_str());}catch(const std::exception& e){std::string m=e.what();error(std::wstring(m.begin(),m.end()));}
+   auto job=std::make_unique<SaveJob>();
+   job->generation=generation;job->image=current();job->saveAs=saveAs;job->folder=folder;
+   job->smart=readInt(L"smartScreenshotNames",1)!=0;GetLocalTime(&job->time);
+   runSaveJob(std::move(job));
+  }catch(const winrt::hresult_error& e){saveStage=SaveStage::idle;error(e.message().c_str());}
+  catch(const std::exception& e){saveStage=SaveStage::idle;std::string m=e.what();error(std::wstring(m.begin(),m.end()));}
+ }
+ void completeSave(std::unique_ptr<SaveJob> job){
+  if(job->generation!=generation||!overlay||saveStage!=job->stage)return;
+  try{
+   if(!job->error.empty()){
+    saveStage=SaveStage::idle;InvalidateRect(overlay,nullptr,FALSE);
+    error(job->error+tr(L"\n请检查磁盘连接、权限和可用空间，或选择其他位置。",L"\nCheck the drive, permissions and free space, or choose another location."));return;
+   }
+   if(job->stage==SaveStage::writing){closeCapture();report(tr(L"已保存图片",L"Image saved"));return;}
+   if(job->saveAs){
+    job->target=choosePath(false,job->name);
+    if(job->generation!=generation||!overlay)return;
+    if(job->target.empty()){saveStage=SaveStage::idle;InvalidateRect(overlay,nullptr,FALSE);return;}
+   }else job->target=(std::filesystem::path(job->folder)/job->name).wstring();
+   job->stage=SaveStage::writing;runSaveJob(std::move(job));
+  }catch(const std::exception& e){saveStage=SaveStage::idle;std::string m=e.what();error(std::wstring(m.begin(),m.end()));}
  }
  void copied(){
-  if(!selected)return;
+  if(!canExport())return;
   try{copyImage(host,current());closeCapture();report(tr(L"已复制图片",L"Image copied"));}
   catch(const winrt::hresult_error& e){error(e.message().c_str());}catch(const std::exception& e){std::string m=e.what();error(std::wstring(m.begin(),m.end()));}
  }
@@ -211,9 +272,101 @@ struct App {
   BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=image.width;info.bmiHeader.biHeight=-image.height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
   SetDIBitsToDevice(dc,0,0,image.width,image.height,0,0,0,image.height,image.bgra.data(),&info,DIB_RGB_COLORS);
  }
+ void paintBars(HDC dc,UINT dpi){
+  actionBoxes.clear();bar={};modeBar={};
+  if(barsHidden&&saveStage==SaveStage::idle)return;
+  auto d=[dpi](int n){return MulDiv(n,int(dpi),96);};
+  auto info=currentMonitor();
+  if(selected){
+   POINT mid{LONG(desktop->bounds.left+selection.x+selection.width/2),LONG(desktop->bounds.top+selection.y+selection.height/2)};
+   GetMonitorInfo(MonitorFromPoint(mid,MONITOR_DEFAULTTONEAREST),&info);
+  }
+  RECT work=info.rcWork;OffsetRect(&work,-desktop->bounds.left,-desktop->bounds.top);InflateRect(&work,-d(8),-d(8));
+  const int center=(work.left+work.right)/2,maxWidth=std::max(1,int(work.right-work.left));
+  const int modeWidth=std::min(maxWidth,d(474));
+  modeBar={center-modeWidth/2,work.top+d(6),center-modeWidth/2+modeWidth,work.top+d(48)};
+  auto background=[&](const RECT& r){
+   auto fill=CreateSolidBrush(RGB(34,35,38));auto oldBrush=SelectObject(dc,fill);
+   auto pen=CreatePen(PS_SOLID,1,RGB(105,107,112));auto oldPen=SelectObject(dc,pen);
+   RoundRect(dc,r.left,r.top,r.right,r.bottom,d(22),d(22));
+   SelectObject(dc,oldBrush);SelectObject(dc,oldPen);DeleteObject(fill);DeleteObject(pen);
+  };
+  auto label=[&](const wchar_t* text,RECT rect,bool enabled=true){
+   auto previous=SetTextColor(dc,enabled?RGB(248,248,248):RGB(175,175,180));
+   DrawTextW(dc,text,-1,&rect,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+   SetTextColor(dc,previous);
+  };
+  background(modeBar);
+  RECT capture=modeBar,record=modeBar,scope=modeBar;
+  capture.right=modeBar.left+modeWidth*24/100;record.left=capture.right;
+  scope.left=record.right=modeBar.left+modeWidth*56/100;
+  const bool idle=saveStage==SaveStage::idle;
+  label(tr(L"截图",L"Screenshot"),capture,idle);
+  label(tr(L"屏幕录制",L"Screen recording"),record,idle);
+  label(selected?tr(L"当前选区",L"Selection"):(windowMode?tr(L"请点选窗口",L"Select a window"):
+        tr(L"当前屏幕 · 拖动框选",L"Current screen · Drag to select")),scope);
+  if(idle){actionBoxes.push_back({capture,REGION});actionBoxes.push_back({record,RECORD});}
+  if(dragging)return;
+  struct Item{int id;const wchar_t* title;int width=0;};
+  std::vector<Item> items;
+  if(idle){
+   items={{OCR,tr(L"提取文字",L"Extract text")},{COPY,tr(L"复制",L"Copy")},{SAVE,tr(L"保存",L"Save")},
+          {SAVE_MENU,L"▾"},{SAVEAS,tr(L"另存为…",L"Save as…")},{CANCEL_SHOT,tr(L"取消",L"Cancel")},{DONE_SHOT,tr(L"完成 ↵",L"Done ↵")}};
+  }else if(saveStage==SaveStage::naming){
+   items={{0,tr(L"正在生成文件名…",L"Preparing filename…")},{CANCEL_SHOT,tr(L"取消",L"Cancel")}};
+  }else items={{0,tr(L"正在保存图片…",L"Saving image…")}};
+  const int padding=std::min(d(8),maxWidth/4),rowHeight=d(34);
+  std::vector<int> lines{0};
+  for(auto& item:items){
+   SIZE size{};GetTextExtentPoint32W(dc,item.title,lstrlenW(item.title),&size);
+   item.width=std::min(maxWidth-2*padding,std::max(d(30),int(size.cx)+d(item.id==SAVE_MENU?14:24)));
+   if(lines.back()>0&&lines.back()+item.width>maxWidth-2*padding)lines.push_back(0);
+   lines.back()+=item.width;
+  }
+  const int width=*std::max_element(lines.begin(),lines.end())+2*padding,height=int(lines.size())*rowHeight+d(10);
+  if(!selected){
+   bar={center-width/2,modeBar.bottom+d(8),center-width/2+width,modeBar.bottom+d(8)+height};
+  }else{
+   SLRect visible{double(work.left),double(desktop->image.height-work.bottom),double(maxWidth),double(work.bottom-work.top)};
+   auto p=sl_toolbar({selection.x,desktop->image.height-selection.y-selection.height,selection.width,selection.height},visible,width,height,d(12));
+   bar=asRect({p.x,desktop->image.height-p.y-p.height,p.width,p.height});
+   RECT overlap{};if(IntersectRect(&overlap,&modeBar,&bar))OffsetRect(&bar,0,modeBar.bottom+d(8)-bar.top);
+  }
+  background(bar);
+  size_t line=0;int used=0;
+  for(const auto& item:items){
+   if(used>=lines[line]){++line;used=0;}
+   const int x=bar.left+(width-lines[line])/2+used,y=bar.top+d(5)+int(line)*rowHeight;
+   RECT box{x,y,x+item.width,y+rowHeight};
+   const bool enabled=!item.id||item.id==CANCEL_SHOT||canExport();
+   label(item.title,box,enabled);
+   if(enabled&&item.id)actionBoxes.push_back({box,item.id});
+   used+=item.width;
+  }
+ }
+ bool toolbarClick(POINT p){
+  if(!PtInRect(&modeBar,p)&&!PtInRect(&bar,p))return false;
+  int action=0;
+  for(const auto& item:actionBoxes)if(PtInRect(&item.rect,p)){action=item.id;break;}
+  if(action==CANCEL_SHOT){if(saveStage!=SaveStage::writing)closeCapture();return true;}
+  if(saveStage!=SaveStage::idle)return true;
+  if(action==REGION){
+   windowMode=false;selected=false;selection={};candidateValid=false;activePoint=p;InvalidateRect(overlay,nullptr,FALSE);
+  }else if(action==RECORD){closeCapture();command(RECORD);}
+  else if(action==SAVE_MENU){
+   HMENU menu=CreatePopupMenu();
+   AppendMenu(menu,MF_STRING,SAVE,tr(L"保存",L"Save"));
+   AppendMenu(menu,MF_STRING,SAVEAS,tr(L"另存为…",L"Save as…"));
+   AppendMenu(menu,MF_STRING,FOLDER,tr(L"默认保存位置设置",L"Default save folder…"));
+   POINT global=p;ClientToScreen(overlay,&global);
+   int cmd=TrackPopupMenu(menu,TPM_RETURNCMD,global.x,global.y,0,overlay,nullptr);DestroyMenu(menu);
+   if(cmd)command(cmd);
+  }else if(action)command(action==DONE_SHOT?COPY:action);
+  return true;
+ }
  void paint(HDC dc){
   if(!desktop)return;drawImage(dc,dim);
-  POINT location;GetCursorPos(&location);if(selected)location={LONG(desktop->bounds.left+selection.x+selection.width/2),LONG(desktop->bounds.top+selection.y+selection.height/2)};
+  POINT location{activePoint.x+desktop->bounds.left,activePoint.y+desktop->bounds.top};if(selected)location={LONG(desktop->bounds.left+selection.x+selection.width/2),LONG(desktop->bounds.top+selection.y+selection.height/2)};
   auto dpi=monitorDpi(MonitorFromPoint(location,MONITOR_DEFAULTTONEAREST));auto d=[dpi](int value){return MulDiv(value,int(dpi),96);};
   auto font=CreateFont(-d(13),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Segoe UI");auto previousFont=SelectObject(dc,font);
   SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));
@@ -223,38 +376,31 @@ struct App {
    auto pen=CreatePen(PS_SOLID,1,RGB(255,255,255));auto old=SelectObject(dc,pen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));Rectangle(dc,r.left,r.top,r.right,r.bottom);
    for(auto p:std::vector<POINT>{{r.left,r.top},{(r.left+r.right)/2,r.top},{r.right,r.top},{r.right,(r.top+r.bottom)/2},{r.right,r.bottom},{(r.left+r.right)/2,r.bottom},{r.left,r.bottom},{r.left,(r.top+r.bottom)/2}})Ellipse(dc,p.x-d(4),p.y-d(4),p.x+d(4),p.y+d(4));
    SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(pen);
-   POINT mid{desktop->bounds.left+(r.left+r.right)/2,desktop->bounds.top+(r.top+r.bottom)/2};MONITORINFO info{sizeof(info)};GetMonitorInfo(MonitorFromPoint(mid,MONITOR_DEFAULTTONEAREST),&info);
-   SLRect screen{double(info.rcWork.left-desktop->bounds.left+8),double(desktop->image.height-(info.rcWork.bottom-desktop->bounds.top)+8),double(info.rcWork.right-info.rcWork.left-16),double(info.rcWork.bottom-info.rcWork.top-16)};
-   auto placed=sl_toolbar({selection.x,desktop->image.height-selection.y-selection.height,selection.width,selection.height},screen,d(650),d(42),d(12));
-   bar=asRect({placed.x,desktop->image.height-placed.y-placed.height,placed.width,placed.height});FillRect(dc,&bar,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-   const wchar_t* labels[]={tr(L"提取文字",L"Extract text"),tr(L"复制",L"Copy"),tr(L"下载 ▾",L"Save ▾"),tr(L"取消",L"Cancel"),tr(L"完成 ↵",L"Done ↵")};
-   for(int i=0;i<5;i++){RECT box{bar.left+i*(bar.right-bar.left)/5,bar.top,bar.left+(i+1)*(bar.right-bar.left)/5,bar.bottom};DrawText(dc,labels[i],-1,&box,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
    auto text=std::to_wstring(r.right-r.left)+L" × "+std::to_wstring(r.bottom-r.top)+L" px";
    RECT label{r.left,std::max(0L,r.top-28),r.left+190,std::max(0L,r.top-28)+26};FillRect(dc,&label,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));DrawText(dc,text.c_str(),-1,&label,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
   }
-  POINT cursor;GetCursorPos(&cursor);MONITORINFO info{sizeof(info)};GetMonitorInfo(MonitorFromPoint(cursor,MONITOR_DEFAULTTOPRIMARY),&info);
-  int center=(info.rcWork.left+info.rcWork.right)/2-desktop->bounds.left;
-  modeBar={center-d(160),info.rcWork.top-desktop->bounds.top+d(12),center+d(160),info.rcWork.top-desktop->bounds.top+d(52)};
-  FillRect(dc,&modeBar,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));RECT left=modeBar,right=modeBar;left.right=(modeBar.left+modeBar.right)/2;right.left=left.right;
-  DrawText(dc,tr(L"截图",L"Screenshot"),-1,&left,DT_CENTER|DT_VCENTER|DT_SINGLELINE);DrawText(dc,tr(L"屏幕录制",L"Screen recording"),-1,&right,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+  paintBars(dc,dpi);
   SelectObject(dc,previousFont);DeleteObject(font);
  }
  void down(POINT p){
-  if(PtInRect(&modeBar,p)){if(p.x>(modeBar.left+modeBar.right)/2){closeCapture();command(RECORD);}return;}
-  if(selected&&PtInRect(&bar,p)){
-   int action=(p.x-bar.left)*5/std::max(1L,bar.right-bar.left);
-   if(action==0)extract();else if(action==1||action==4)copied();else if(action==3)closeCapture();else{
-    HMENU m=CreatePopupMenu();AppendMenu(m,MF_STRING,SAVE,tr(L"保存",L"Save"));AppendMenu(m,MF_STRING,SAVEAS,tr(L"另存为",L"Save as…"));AppendMenu(m,MF_STRING,FOLDER,tr(L"默认保存位置设置",L"Default save folder…"));
-    POINT global=p;ClientToScreen(overlay,&global);int cmd=TrackPopupMenu(m,TPM_RETURNCMD,global.x,global.y,0,overlay,nullptr);DestroyMenu(m);if(cmd)command(cmd);
-   };return;
-  }
+  if(toolbarClick(p)||saveStage!=SaveStage::idle)return;
+  activePoint=p;
   start=p;original=selection;handle=selected?sl_handle(selection,{double(p.x),double(p.y)},9):-1;
   moving=selected&&handle<0&&sl_contains(selection,{double(p.x),double(p.y)});dragging=true;SetCapture(overlay);
   if(!moving&&handle<0){selected=false;selection={};}
  }
  void move(POINT p){
   if(!desktop)return;
-  if(!dragging){hover(p);return;}
+  if(saveStage!=SaveStage::idle)return;
+  if(!dragging){
+   if(PtInRect(&modeBar,p)||PtInRect(&bar,p))return;
+   if(!selected){
+    auto previous=currentMonitor().rcMonitor;activePoint=p;
+    auto current=currentMonitor().rcMonitor;
+    if(!EqualRect(&previous,&current))InvalidateRect(overlay,nullptr,FALSE);
+   }
+   hover(p);return;
+  }
   SLPoint delta{double(p.x-start.x),double(p.y-start.y)};
   if(std::hypot(delta.x,delta.y)<3&&!selected)return;
   if(handle>=0)selection=sl_resize(original,delta,handle,1);
@@ -314,7 +460,7 @@ struct App {
   if(pendingOCR){auto next=std::move(pendingOCR);if(ocrEdit&&next->generation==ocrGeneration)runOCR(std::move(*next));}
  }
  void extract(){
-  if(!selected)return;
+  if(!canExport())return;
   try{
    auto image=current();
    if(!ocrWindow){
@@ -350,7 +496,7 @@ struct App {
  void quickRecording(){
   // Never turn a rapid repeat during setup/finalization into a second recording.
   if(recordingSessionPending){if(recorder.active()&&recorder.started()&&!recorder.stopping()){recorder.stop();if(recordingWindow)recordingWindow->update();}return;}
-  if(busy||quitAfterRecord)return;
+  if(busy||quitAfterRecord||saveStage!=SaveStage::idle)return;
   POINT point;GetCursorPos(&point);RecordingOptions options;options.monitor=MonitorFromPoint(point,MONITOR_DEFAULTTOPRIMARY);
   options.systemAudio=recording_preferences::enabled(recording_preferences::systemAudioKey);options.microphone=recording_preferences::enabled(recording_preferences::microphoneKey);
   ensureRecordingWindow();startRecording(options);
@@ -361,6 +507,7 @@ struct App {
    case REGION:capture(false);break;case SCREEN:capture(true);break;case WINDOW:capture(false,true);break;
    case OCR:extract();break;
    case CONNECT_CHROME:try{NativeBridge::registerHost();report(tr(L"已为此应用注册 Chrome 连接。",L"Chrome connection registered for this application."));}catch(const winrt::hresult_error& e){error(e.message().c_str());}catch(const std::exception& e){std::string t=e.what();error(std::wstring(t.begin(),t.end()));}break;
+   case SMART_NAMES:writeInt(L"smartScreenshotNames",IsDlgButtonChecked(settings,SMART_NAMES)==BST_CHECKED);break;
    case SMART:writeInt(L"smart",IsDlgButtonChecked(settings,SMART)==BST_CHECKED);break;
    case CONTROLS:writeInt(L"controls",IsDlgButtonChecked(settings,CONTROLS)==BST_CHECKED);break;
    case ORB_SNAP:orbSnapToEdge=IsDlgButtonChecked(settings,ORB_SNAP)==BST_CHECKED;writeInt(L"orbSnapToEdge",orbSnapToEdge);if(orbSnapToEdge&&!orbPositionLocked)adjustOrb(false);break;
@@ -393,6 +540,7 @@ LRESULT CALLBACK HostProc(HWND w,UINT m,WPARAM a,LPARAM b){
  case WM_COMMAND:app.command(LOWORD(a));return 0;
  case TRAY:if(b==WM_LBUTTONUP)app.capture(false);else if(b==WM_RBUTTONUP)app.popup(false);return 0;
  case CAPTURED:app.showCapture(reinterpret_cast<Result*>(b));return 0;
+ case SAVE_READY:app.completeSave(std::unique_ptr<SaveJob>(reinterpret_cast<SaveJob*>(b)));return 0;
  case OCR_DONE:app.completeOCR(std::unique_ptr<OCRResult>(reinterpret_cast<OCRResult*>(b)));return 0;
  case HIT_DONE:{std::unique_ptr<HitResult> r(reinterpret_cast<HitResult*>(b));app.hitBusy=false;POINT p;GetCursorPos(&p);if(app.desktop&&app.overlay&&!app.selected&&!app.dragging&&r->generation==app.generation&&std::abs(p.x-r->point.x)+std::abs(p.y-r->point.y)<5&&r->rect.right>r->rect.left){app.candidate={double(r->rect.left-app.desktop->bounds.left),double(r->rect.top-app.desktop->bounds.top),double(r->rect.right-r->rect.left),double(r->rect.bottom-r->rect.top)};app.candidateValid=true;InvalidateRect(app.overlay,nullptr,FALSE);}return 0;}
  case RECORD_DONE:{app.recordingSessionPending=false;app.tray.uFlags=NIF_TIP;wcscpy_s(app.tray.szTip,PRODUCT_NAME);Shell_NotifyIcon(NIM_MODIFY,&app.tray);std::unique_ptr<RecordingOutcome> r(reinterpret_cast<RecordingOutcome*>(b));KillTimer(w,2);if(app.recordingWindow)app.recordingWindow->update();app.refreshOrb();app.report(r->saved?tr(L"已保存录屏\n",L"Recording saved\n")+r->path:tr(L"录屏未完成",L"Recording did not finish"));if(!r->message.empty()&&!app.quitAfterRecord)app.error(r->message);if(app.quitAfterRecord)DestroyWindow(w);return 0;}
@@ -401,7 +549,7 @@ LRESULT CALLBACK HostProc(HWND w,UINT m,WPARAM a,LPARAM b){
  case WM_TIMECHANGE:app.refreshOrb();return 0;
  case WM_SETTINGCHANGE:app.refreshTrayIcon();if(a==SPI_SETWORKAREA){app.placeOrb();if(app.settings)app.fitSettings();}return 0;
  case WM_POWERBROADCAST:if(a==PBT_APMSUSPEND){app.recorder.stop();app.closeCapture();}else if(a==PBT_APMRESUMEAUTOMATIC){app.placeOrb();app.refreshOrb();if(app.settings)app.fitSettings();}return TRUE;
- case WM_DESTROY:app.bridge.stop();UnregisterHotKey(w,1);UnregisterHotKey(w,2);Shell_NotifyIcon(NIM_DELETE,&app.tray);app.recorder.stop();app.recorder.join();if(app.recordingWindow)app.recordingWindow->close();if(app.worker.joinable())app.worker.join();if(app.ocrWorker.joinable())app.ocrWorker.join();if(app.hitWorker.joinable())app.hitWorker.join();PostQuitMessage(0);return 0;
+ case WM_DESTROY:app.bridge.stop();UnregisterHotKey(w,1);UnregisterHotKey(w,2);Shell_NotifyIcon(NIM_DELETE,&app.tray);app.recorder.stop();app.recorder.join();if(app.recordingWindow)app.recordingWindow->close();if(app.worker.joinable())app.worker.join();if(app.saveWorker.joinable())app.saveWorker.join();if(app.ocrWorker.joinable())app.ocrWorker.join();if(app.hitWorker.joinable())app.hitWorker.join();PostQuitMessage(0);return 0;
  }return DefWindowProc(w,m,a,b);
 }
 LRESULT CALLBACK OrbProc(HWND w,UINT m,WPARAM a,LPARAM b){
@@ -443,9 +591,16 @@ LRESULT CALLBACK OverlayProc(HWND w,UINT m,WPARAM a,LPARAM b){
  case WM_PAINT:{PAINTSTRUCT ps;auto dc=BeginPaint(w,&ps);auto memory=CreateCompatibleDC(dc);RECT r;GetClientRect(w,&r);auto bitmap=CreateCompatibleBitmap(dc,r.right,r.bottom);auto old=SelectObject(memory,bitmap);app.paint(memory);BitBlt(dc,0,0,r.right,r.bottom,memory,0,0,SRCCOPY);SelectObject(memory,old);DeleteObject(bitmap);DeleteDC(memory);EndPaint(w,&ps);return 0;}
  case WM_LBUTTONDOWN:app.down({GET_X_LPARAM(b),GET_Y_LPARAM(b)});return 0;
  case WM_MOUSEMOVE:app.move({GET_X_LPARAM(b),GET_Y_LPARAM(b)});return 0;
- case WM_LBUTTONUP:if(!app.selected&&app.candidateValid){app.selection=app.candidate;app.selected=true;}app.dragging=false;ReleaseCapture();InvalidateRect(w,nullptr,FALSE);return 0;
+ case WM_LBUTTONUP:
+  if(app.dragging){
+   if(!app.selected&&app.candidateValid&&sl_contains(app.candidate,{double(GET_X_LPARAM(b)),double(GET_Y_LPARAM(b))})){app.selection=app.candidate;app.selected=true;}
+   app.dragging=false;app.barsHidden=false;ReleaseCapture();InvalidateRect(w,nullptr,FALSE);
+  }return 0;
  case WM_KEYDOWN:
-  if(a==VK_ESCAPE)app.closeCapture();else if(a==VK_RETURN||(a=='C'&&(GetKeyState(VK_CONTROL)&0x8000)))app.copied();else if(a=='S'&&(GetKeyState(VK_CONTROL)&0x8000))app.save(false);
+  if(a==VK_ESCAPE){if(app.saveStage!=SaveStage::writing)app.closeCapture();return 0;}
+  if(app.saveStage!=SaveStage::idle||app.dragging)return 0;
+  if(a=='H'){app.barsHidden=!app.barsHidden;InvalidateRect(w,nullptr,FALSE);return 0;}
+  if(a==VK_RETURN||(a=='C'&&(GetKeyState(VK_CONTROL)&0x8000)))app.copied();else if(a=='S'&&(GetKeyState(VK_CONTROL)&0x8000))app.save((GetKeyState(VK_SHIFT)&0x8000)!=0);
   else if(app.selected&&a>=VK_LEFT&&a<=VK_DOWN){double step=(GetKeyState(VK_SHIFT)&0x8000)?10:1;bool size=GetKeyState(VK_MENU)&0x8000;
    if(a==VK_LEFT){if(size)app.selection.width=std::max(1.0,app.selection.width-step);else app.selection.x-=step;}
    if(a==VK_RIGHT){if(size)app.selection.width+=step;else app.selection.x+=step;}
@@ -518,7 +673,9 @@ void App::showSettings(){
  label(L"BUTTON",L"智能框选窗口",L"Detect window boundaries",BS_AUTOCHECKBOX|WS_TABSTOP,24,516,270,28,SMART);CheckDlgButton(settings,SMART,readInt(L"smart",0)?BST_CHECKED:BST_UNCHECKED);
  label(L"BUTTON",L"识别窗口内控件",L"Detect controls inside windows",BS_AUTOCHECKBOX|WS_TABSTOP,315,516,320,28,CONTROLS);CheckDlgButton(settings,CONTROLS,readInt(L"controls",0)?BST_CHECKED:BST_UNCHECKED);
  label(L"BUTTON",L"连接 Snapliq for Chrome",L"Connect Snapliq for Chrome",BS_PUSHBUTTON|WS_TABSTOP,24,556,350,28,CONNECT_CHROME);
- label(L"STATIC",L"关闭设置后，系统托盘和两组快捷键继续运行。",L"Closing settings keeps the system tray and both shortcuts active.",0,24,598,630,24,0);
+ label(L"BUTTON",L"按画面内容自动命名截图（仅在本机识别）",L"Name screenshots from their content on this PC",BS_AUTOCHECKBOX|WS_TABSTOP,24,598,625,28,SMART_NAMES);
+ CheckDlgButton(settings,SMART_NAMES,readInt(L"smartScreenshotNames",1)?BST_CHECKED:BST_UNCHECKED);
+ label(L"STATIC",L"关闭设置后，系统托盘和两组快捷键继续运行。",L"Closing settings keeps the system tray and both shortcuts active.",0,24,640,630,24,0);
  SendMessage(settings,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(LoadIcon(GetModuleHandle(nullptr),MAKEINTRESOURCE(1))));
  applyWindowDpi(settings);fitSettings();ShowWindow(settings,SW_SHOW);SetForegroundWindow(settings);
 }

@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 brand=json.loads(Path("brand/product.json").read_text())
 identity=json.loads(Path("config/development.json").read_text())
 chrome=json.loads(Path("config/chrome-development.json").read_text())
-info={"SnapliqChromeExtensionID":chrome["extensionId"],"CFBundleName":brand["desktopName"],"CFBundleDisplayName":brand["desktopName"],"CFBundleIdentifier":identity["macBundleIdentifier"],"CFBundleExecutable":"Snapliq","CFBundlePackageType":"APPL","CFBundleShortVersionString":brand["version"],"CFBundleVersion":"10","NSMicrophoneUsageDescription":"Snapliq uses the microphone only when you enable microphone recording.","SnapliqDataDirectory":identity["dataDirectory"],"LSMinimumSystemVersion":"14.0","LSUIElement":True,"NSHighResolutionCapable":True,"CFBundleIconFile":"AppIcon","SnapliqTagline":brand["tagline"],"NSPrincipalClass":"NSApplication"}
+info={"SnapliqChromeExtensionID":chrome["extensionId"],"CFBundleName":brand["desktopName"],"CFBundleDisplayName":brand["desktopName"],"CFBundleIdentifier":identity["macBundleIdentifier"],"CFBundleExecutable":"Snapliq","CFBundlePackageType":"APPL","CFBundleShortVersionString":brand["version"],"CFBundleVersion":"11","NSMicrophoneUsageDescription":"Snapliq uses the microphone only when you enable microphone recording.","SnapliqDataDirectory":identity["dataDirectory"],"LSMinimumSystemVersion":"14.0","LSUIElement":True,"NSHighResolutionCapable":True,"CFBundleIconFile":"AppIcon","SnapliqTagline":brand["tagline"],"NSPrincipalClass":"NSApplication"}
 if os.environ.get("SNAPLIQ_SPARKLE_DIST"):
     feed=os.environ["SNAPLIQ_UPDATE_FEED_URL"]
     key=os.environ["SNAPLIQ_UPDATE_PUBLIC_KEY"]

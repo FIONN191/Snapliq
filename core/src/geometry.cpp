@@ -32,7 +32,12 @@ SLRect sl_toolbar(SLRect s,SLRect b,double w,double h,double gap){
  w=lo(w,b.width);h=lo(h,b.height);
  SLRect r{s.x+s.width-w,s.y-h-gap,w,h};
  if(r.y<b.y)r.y=s.y+s.height+gap;
- if(r.y+h>b.y+b.height){r.x=s.x+s.width+gap;r.y=s.y+s.height-h;}
+ if(r.y+h>b.y+b.height){
+  r.y=s.y+s.height-h;
+  if(s.x+s.width+gap+w<=b.x+b.width)r.x=s.x+s.width+gap;
+  else if(s.x-gap-w>=b.x)r.x=s.x-gap-w;
+  else {r.x=b.x+(b.width-w)/2;r.y=b.y+gap;}
+ }
  return sl_clamp(r,b);
 }
 // Input native desktop coordinates here use bottom-left; output raster coordinates use top-left.

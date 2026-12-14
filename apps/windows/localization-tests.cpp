@@ -15,6 +15,56 @@ void chooseLanguage(int index){
  SendDlgItemMessageW(app.settings,LANGUAGE,CB_SETCURSEL,index,0);
  SendMessageW(app.settings,WM_COMMAND,MAKEWPARAM(LANGUAGE,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(app.settings,LANGUAGE)));
 }
+void screenshotChecks(){
+ const auto previous=localization::language();
+ MONITORINFO info{sizeof(info)};
+ expect(GetMonitorInfo(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info)!=FALSE,"No reference monitor");
+ app.desktop=std::make_unique<Desktop>();
+ app.desktop->bounds=info.rcMonitor;
+ app.desktop->image=Image{64,48,std::vector<uint8_t>(64*48*4,255)};
+ app.activePoint={16,16};app.selected=false;app.windowMode=false;app.dragging=false;
+ app.candidate={1,1,5,5};app.candidateValid=true;
+ expect(app.canExport()&&app.current().width==64,"An unconfirmed hover must not determine the exported pixels");
+ const auto frame=app.currentRect();
+ expect(frame.width==info.rcMonitor.right-info.rcMonitor.left&&frame.height==info.rcMonitor.bottom-info.rcMonitor.top,"Initial actions should target one monitor");
+ HDC dc=CreateCompatibleDC(nullptr);
+ expect(dc!=nullptr,"Cannot create a synthetic toolbar context");
+ for(auto language:{localization::Language::simplifiedChinese,localization::Language::english}){
+  localization::setLanguage(language);
+  for(UINT dpi:{96u,144u,192u}){
+   auto font=CreateFontW(-MulDiv(13,dpi,96),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+   auto previousFont=SelectObject(dc,font);
+   app.paintBars(dc,dpi);
+   expect(app.bar.top>app.modeBar.bottom,"Initial actions must not overlap modes");
+   for(int id:{REGION,RECORD,OCR,COPY,SAVE,SAVE_MENU,SAVEAS,CANCEL_SHOT,DONE_SHOT}){
+    auto action=std::find_if(app.actionBoxes.begin(),app.actionBoxes.end(),[&](const auto& box){return box.id==id;});
+    expect(action!=app.actionBoxes.end(),"Missing initial action");
+    auto bounds=id==REGION||id==RECORD?app.modeBar:app.bar;
+    auto rect=action->rect;
+    expect(rect.right>rect.left&&rect.bottom>rect.top&&rect.left>=bounds.left&&rect.top>=bounds.top&&
+           rect.right<=bounds.right&&rect.bottom<=bounds.bottom,"Hit box outside toolbar");
+   }
+   SelectObject(dc,previousFont);DeleteObject(font);
+  }
+ }
+ app.windowMode=true;expect(!app.canExport(),"Unconfirmed window must not export a whole display");
+ app.windowMode=false;app.selected=true;app.selection={1,2,13,15};
+ auto image=app.current();expect(image.width==13&&image.height==15,"Explicit selection must override display");
+ app.paintBars(dc,96);
+ expect(app.actionBoxes.size()==9,"Confirmed crop lost actions");
+ app.saveStage=SaveStage::naming;app.paintBars(dc,96);
+ expect(!app.canExport()&&app.actionBoxes.size()==1&&app.actionBoxes.front().id==CANCEL_SHOT,"Naming must allow cancellation only");
+ app.saveStage=SaveStage::writing;app.paintBars(dc,96);
+ expect(!app.canExport()&&app.actionBoxes.empty(),"Do not interrupt commit or submit twice");
+ app.saveStage=SaveStage::idle;app.selected=false;app.desktop.reset();DeleteDC(dc);
+ SYSTEMTIME time{};time.wYear=2026;time.wMonth=12;time.wDay=14;time.wHour=1;time.wMinute=2;time.wSecond=3;time.wMilliseconds=4;
+ expect(screenshotName(image,false,time)==L"Snapliq_20261214_010203_004.png","Disabled naming fallback failed");
+ expect(screenshotName(image,true,time)==L"Snapliq_20261214_010203_004.png","Small image fallback failed");
+ expect(IsDlgButtonChecked(app.settings,SMART_NAMES)==BST_CHECKED,"Smart names should default to on");
+ CheckDlgButton(app.settings,SMART_NAMES,BST_UNCHECKED);app.command(SMART_NAMES);
+ expect(readInt(L"smartScreenshotNames",1)==0,"Smart naming opt-out did not persist");
+ localization::setLanguage(previous);
+}
 }
 int main(){
  // The App singleton only reads existing preferences during construction. All
@@ -33,6 +83,7 @@ int main(){
   app.host=CreateWindowW(L"STATIC",L"fixture",0,0,0,1,1,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
   app.showSettings();ShowWindow(app.settings,SW_HIDE);
   expect(windowText(app.settings)==L"Snapliq 设置","Settings should start in Chinese");
+  screenshotChecks();
   const auto settingsWindow=app.settings;
   const WORD draftKey=MAKEWORD('Q',HOTKEYF_CONTROL|HOTKEYF_SHIFT);
   SendMessageW(app.hotkeyControl,HKM_SETHOTKEY,draftKey,0);
@@ -46,6 +97,8 @@ int main(){
   // A pre-existing capture selection must survive a UI-language change.
   app.desktop=std::make_unique<Desktop>();app.desktop->image.width=23;app.selected=true;app.selection={-20,10,320,180};
   chooseLanguage(1);
+  expect(windowText(GetDlgItem(app.settings,SMART_NAMES))==L"Name screenshots from their content on this PC","Smart name setting must translate");
+  expect(IsDlgButtonChecked(app.settings,SMART_NAMES)==BST_UNCHECKED,"Language switch must retain smart naming opt-out");
   expect(windowText(app.settings)==L"Snapliq Settings","Settings title should update immediately");
   expect(windowText(GetDlgItem(app.settings,REGION))==L"Take screenshot","Settings actions should update immediately");
   expect(readString(L"interfaceLanguage")==L"en","English should persist");
