@@ -11,7 +11,11 @@ Capture. Record. Share. — 截图与录屏工具
 
 Snapliq 是独立原生桌面应用。macOS 使用 Swift/AppKit + ScreenCaptureKit，Windows 使用 Win32/C++/WinRT + Windows.Graphics.Capture，两端共享 C++20 几何和布局核心。Snapliq for Chrome 仅提供配套入口；退出 Chrome、断开 Native Messaging 或关闭设置不结束桌面应用。
 
-当前桌面源码版本 **0.2.11**：面向 Windows 10 2004（build 19041）及以上、Windows 11 的 x64 桌面安装器和免安装 ZIP。Windows 使用 **Ctrl+Alt+R** 直接录制鼠标所在显示器，再按一次停止并自动保存。整个屏幕包含桌面、浏览器和其他普通应用；切换应用或退出 Chrome 不会停止录制。系统保护或禁止捕获的内容除外。Windows 实际桌面、音频与混合 DPI 仍待实机验收，构建和安装检查单独记录。Chrome 开发与商店提交暂缓。
+**[Snapliq 0.2.11 开发版](https://github.com/FIONN191/Snapliq/releases/tag/v0.2.11)** 已发布。唤起截图即可复制、提取文字或另存为。保存时可在本机根据画面建议文件名，遇到重名自动编号并保留原件。
+
+macOS 0.2.10 用户可从菜单栏选择「检查更新」，或开启自动检查，等待应用空闲时提示。开发版需要手动安装。Windows 用户请从上方下载 x64 安装包或免安装 ZIP。
+
+Windows 使用 **Ctrl+Alt+R** 直接录制鼠标所在显示器，再按一次停止并自动保存。整个屏幕包含桌面、浏览器和其他普通应用；切换应用或退出 Chrome 不会停止录制。系统保护或禁止捕获的内容除外。Windows 实际桌面、音频与混合 DPI 仍待实机验收，构建和安装检查单独记录。Chrome 开发与商店提交暂缓。
 
 ## 启动与使用
 
