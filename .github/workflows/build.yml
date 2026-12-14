@@ -45,6 +45,7 @@ jobs:
       - run: zsh scripts/build-macos.sh
       - run: zsh scripts/test-macos.sh
       - run: zsh scripts/test-screenshot-workflow-macos.sh
+      - run: zsh scripts/test-prompt-vault-macos.sh
       - run: zsh scripts/test-quick-recording-macos.sh
       - run: zsh scripts/test-orb-macos.sh
       - run: zsh scripts/test-localization-macos.sh

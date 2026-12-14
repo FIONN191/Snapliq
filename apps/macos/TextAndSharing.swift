@@ -25,75 +25,192 @@ final class OCRController {
         panel.onClose={ [weak self] in self?.panels.removeValue(forKey:id) }
     }
 }
-final class OCRPanel:NSWindowController,NSWindowDelegate {
-    private let textView=NSTextView()
-    private let status=NSTextField(labelWithString:"")
-    private let copyButton=NSButton(title:"",target:nil,action:nil)
-    private enum ResultStatus {case recognizing,empty,ready,copied,copyFailed,failed(String)}
-    private var resultStatus=ResultStatus.recognizing
-    private var generation=0
-    var onClose:(()->Void)?
-    init(image:CGImage){
-        let w=NSWindow(contentRect:.init(x:0,y:0,width:600,height:430),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
-        w.isReleasedWhenClosed=false;w.setAccessibilityIdentifier("snapliq.ocr.window")
-        super.init(window:w);w.delegate=self
-        NotificationCenter.default.addObserver(self,selector:#selector(refreshLanguage),name:.snapliqLanguageChanged,object:Localization.shared)
-        let root=w.contentView!,scroll=NSScrollView()
-        scroll.hasVerticalScroller=true;scroll.borderType = .bezelBorder
-        textView.isRichText=false;textView.font = .systemFont(ofSize:15);textView.isVerticallyResizable=true
-        textView.autoresizingMask=[.width];textView.textContainer?.widthTracksTextView=true
-        textView.textContainerInset = .init(width:12,height:12)
+final class OCRPanel: NSWindowController, NSWindowDelegate, NSTextViewDelegate {
+    private let textView = NSTextView()
+    private let status = NSTextField(wrappingLabelWithString: "")
+    private let copyButton = NSButton(title: "", target: nil, action: nil)
+    private let saveButton = NSButton(title: "", target: nil, action: nil)
+    private var inlineConstraints = [NSLayoutConstraint]()
+    private var stackedConstraints = [NSLayoutConstraint]()
+    private var stacked: Bool?
+    private enum ResultStatus {
+        case recognizing, empty, ready, copied, copyFailed, failed(String), vault(PromptVault.Outcome)
+    }
+    private var resultStatus = ResultStatus.recognizing
+    private var generation = 0
+    private var saving = false
+    private var savedText: String?
+    private let savePrompt: @MainActor (String) async -> PromptVault.Outcome
+    var onClose: (() -> Void)?
+
+    init(image: CGImage, savePrompt: @escaping @MainActor (String) async -> PromptVault.Outcome = PromptVault.save,
+         present: Bool = true) {
+        self.savePrompt = savePrompt
+        let w = NSWindow(contentRect: .init(x: 0, y: 0, width: 600, height: 430),
+                         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentMinSize = NSSize(width: 360, height: 220)
+        w.setAccessibilityIdentifier("snapliq.ocr.window")
+        super.init(window: w)
+        w.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshLanguage), name: .snapliqLanguageChanged, object: Localization.shared)
+        let root = w.contentView!, scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        textView.isRichText = false
+        textView.font = .systemFont(ofSize: 15)
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainerInset = .init(width: 12, height: 12)
         textView.setAccessibilityIdentifier("snapliq.ocr.text")
-        scroll.documentView=textView
-        let copy=copyButton;copy.target=self;copy.action=#selector(copyText);copy.bezelStyle = .rounded
-        copy.setAccessibilityIdentifier("snapliq.ocr.copy")
-        for v in [scroll,status,copy] {v.translatesAutoresizingMaskIntoConstraints=false;root.addSubview(v)}
+        textView.delegate = self
+        textView.isEditable = false
+        scroll.documentView = textView
+
+        copyButton.target = self
+        copyButton.action = #selector(copyText)
+        copyButton.setAccessibilityIdentifier("snapliq.ocr.copy")
+        saveButton.target = self
+        saveButton.action = #selector(saveToVault)
+        saveButton.setAccessibilityIdentifier("snapliq.ocr.savePrompt")
+        saveButton.image = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil)
+        saveButton.imagePosition = .imageLeading
+        for button in [saveButton, copyButton] {
+            button.bezelStyle = .rounded
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        status.font = .systemFont(ofSize: 12)
+        status.textColor = .secondaryLabelColor
+        status.maximumNumberOfLines = 2
+        status.setAccessibilityIdentifier("snapliq.ocr.status")
+        status.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [scroll, status, saveButton, copyButton] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo:root.leadingAnchor,constant:20),scroll.trailingAnchor.constraint(equalTo:root.trailingAnchor,constant:-20),
-            scroll.topAnchor.constraint(equalTo:root.topAnchor,constant:20),scroll.bottomAnchor.constraint(equalTo:root.bottomAnchor,constant:-65),
-            copy.trailingAnchor.constraint(equalTo:scroll.trailingAnchor),copy.bottomAnchor.constraint(equalTo:root.bottomAnchor,constant:-20),
-            status.leadingAnchor.constraint(equalTo:scroll.leadingAnchor),status.centerYAnchor.constraint(equalTo:copy.centerYAnchor),
-            status.trailingAnchor.constraint(lessThanOrEqualTo:copy.leadingAnchor,constant:-12)])
-        status.font = .systemFont(ofSize:12);status.textColor = .secondaryLabelColor
-        status.lineBreakMode = .byTruncatingTail;status.setAccessibilityIdentifier("snapliq.ocr.status")
-        status.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            scroll.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
+            copyButton.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            copyButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
+            saveButton.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -16),
+            saveButton.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor),
+            status.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+        ])
+        inlineConstraints = [
+            status.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor),
+            status.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -12),
+            scroll.bottomAnchor.constraint(equalTo: copyButton.topAnchor, constant: -20),
+        ]
+        stackedConstraints = [
+            status.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            status.bottomAnchor.constraint(equalTo: copyButton.topAnchor, constant: -12),
+            scroll.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -12),
+        ]
+        w.initialFirstResponder = textView
         refreshLanguage()
-        w.center();showWindow(nil);NSApp.activate(ignoringOtherApps:true)
-        let token=generation
-        DispatchQueue.global(qos:.userInitiated).async{[weak self] in
-            let result=Result{try LocalOCR.recognize(image)}
-            DispatchQueue.main.async{[weak self] in
-                guard let self=self,self.generation==token else{return}
+        if present { w.center(); showWindow(nil); NSApp.activate(ignoringOtherApps: true) }
+        let token = generation
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try LocalOCR.recognize(image) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == token else { return }
+                self.textView.isEditable = true
                 switch result {
-                case .success(let text):self.textView.string=text;self.resultStatus=text.isEmpty ? .empty:.ready
-                case .failure(let error):self.resultStatus = .failed(error.localizedDescription)
+                case .success(let text):
+                    self.textView.string = text
+                    self.resultStatus = self.body.isEmpty ? .empty : .ready
+                case .failure(let error):
+                    self.resultStatus = .failed(error.localizedDescription)
                 }
                 self.refreshLanguage()
             }
         }
     }
-    required init?(coder:NSCoder){fatalError()}
-    @objc private func refreshLanguage(){
-        window?.title=L("提取文字 · \(Product.name)","Extract Text · \(Product.name)")
-        copyButton.title=L("复制文本","Copy Text")
-        textView.setAccessibilityLabel(L("识别结果，可编辑","Recognized text, editable"))
+    required init?(coder: NSCoder) { fatalError() }
+    private var body: String { textView.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func windowDidResize(_ notification: Notification) { layoutActions() }
+    private func layoutActions() {
+        guard let root = window?.contentView, !inlineConstraints.isEmpty else { return }
+        let buttons = saveButton.intrinsicContentSize.width + copyButton.intrinsicContentSize.width + 16
+        let narrow = root.bounds.width < buttons + 260
+        guard stacked != narrow else { return }
+        stacked = narrow
+        NSLayoutConstraint.deactivate(narrow ? inlineConstraints : stackedConstraints)
+        NSLayoutConstraint.activate(narrow ? stackedConstraints : inlineConstraints)
+    }
+
+    @objc private func refreshLanguage() {
+        window?.title = L("提取文字 · \(Product.name)", "Extract Text · \(Product.name)")
+        copyButton.title = L("复制文本", "Copy Text")
+        saveButton.title = L("保存至 Prompt Vault Pro", "Save to Prompt Vault Pro")
+        saveButton.toolTip = L("把编辑框中的全部文字存入「快速提示词」，无需复制。", "Save all the edited text to Quick Prompts without using the clipboard.")
+        textView.setAccessibilityLabel(L("识别结果，可编辑", "Recognized text, editable"))
+        let text = body
+        copyButton.isEnabled = textView.isEditable && !text.isEmpty
+        saveButton.isEnabled = copyButton.isEnabled && !saving && savedText != text
+        status.stringValue = saving ? L("正在保存提示词…", "Saving prompt…") : statusMessage()
+        status.toolTip = status.stringValue
+        layoutActions()
+    }
+
+    private func statusMessage() -> String {
         switch resultStatus {
-        case .recognizing:status.stringValue=L("正在本机识别中文和英文…","Recognizing Chinese and English on this Mac…")
-        case .empty:status.stringValue=L("未识别到文字，可直接在这里输入。","No text found. You can type here.")
-        case .ready:status.stringValue=L("识别完成，可编辑后复制。","Ready to edit and copy.")
-        case .copied:status.stringValue=L("已复制文本","Text copied")
-        case .copyFailed:status.stringValue=L("剪贴板繁忙，请重试。","The clipboard is busy. Try again.")
-        case .failed(let reason):status.stringValue=L("识别失败：\(reason)","Recognition failed: \(reason)")
+        case .recognizing: return L("正在本机识别中文和英文…", "Recognizing Chinese and English on this Mac…")
+        case .empty: return L("暂无文字，可在这里输入。", "No text yet. Type here to begin.")
+        case .ready: return L("可编辑后保存或复制。", "Edit, save or copy the text.")
+        case .copied: return L("已复制文本", "Text copied")
+        case .copyFailed: return L("剪贴板繁忙，请重试。", "The clipboard is busy. Try again.")
+        case .failed(let reason): return L("识别失败，\(reason)", "Recognition failed. \(reason)")
+        case .vault(.saved): return L("已存入「快速提示词」", "Saved to Quick Prompts")
+        case .vault(.duplicate): return L("「快速提示词」中已存在", "Already in Quick Prompts")
+        case .vault(.needsUpdate): return L("请将 Prompt Vault Pro 更新至 1.0.24 或更高版本。", "Update Prompt Vault Pro to 1.0.24 or later.")
+        case .vault(.missing): return L("请先安装 Prompt Vault Pro。", "Install Prompt Vault Pro first.")
+        case .vault(.unavailable): return L("请打开 Prompt Vault Pro 后重试。", "Open Prompt Vault Pro and retry.")
+        case .vault(.tooLong): return L("文字超过 1 MB，请分段保存。", "Text exceeds 1 MB. Save in parts.")
+        case .vault(.unconfirmed): return L("未收到保存确认，请重试。", "No confirmation. Please retry.")
+        case .vault(.failed): return L("保存失败，文字已保留。", "Save failed. Your text is still here.")
         }
-        status.toolTip=status.stringValue
     }
-    @objc private func copyText(){
-        let p=NSPasteboard.general;p.clearContents()
-        resultStatus=p.setString(textView.string,forType:.string) ? .copied:.copyFailed;refreshLanguage()
+
+    func textDidChange(_ notification: Notification) {
+        resultStatus = body.isEmpty ? .empty : savedText == body ? .vault(.saved) : .ready
+        refreshLanguage()
     }
-    func windowWillClose(_ notification:Notification){
-        generation+=1;NotificationCenter.default.removeObserver(self)
-        let done=onClose;onClose=nil;done?()
+    @objc private func saveToVault() {
+        let submitted = body
+        guard textView.isEditable, !submitted.isEmpty, !saving, submitted != savedText else { return }
+        saving = true
+        refreshLanguage()
+        let token = generation, save = savePrompt
+        Task { @MainActor [weak self] in
+            let result = await save(submitted)
+            guard let self, self.generation == token else { return }
+            self.saving = false
+            if result == .saved || result == .duplicate { self.savedText = submitted }
+            // A late response only describes the version that was sent.
+            if self.body == submitted { self.resultStatus = .vault(result) }
+            self.refreshLanguage()
+        }
+    }
+    @objc private func copyText() {
+        guard copyButton.isEnabled else { return }
+        let p = NSPasteboard.general
+        p.clearContents()
+        resultStatus = p.setString(textView.string, forType: .string) ? .copied : .copyFailed
+        refreshLanguage()
+    }
+    func windowWillClose(_ notification: Notification) {
+        generation += 1
+        NotificationCenter.default.removeObserver(self)
+        let done = onClose
+        onClose = nil
+        done?()
     }
 }
 final class AirDropTransfer:NSObject,NSSharingServiceDelegate {

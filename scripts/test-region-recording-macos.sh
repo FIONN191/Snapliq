@@ -16,6 +16,6 @@ if [[ "${1:-}" == "--run-interactive" ]]; then
  ffmpeg -v error -xerror -i work/region-recording-0.2.2/region.mp4 -fps_mode passthrough -enc_time_base demux -f null -
 fi
 if [[ "${1:-}" == "--run-interactive" ]]; then
- swiftc "${FLAGS[@]}" "${COMMON[@]}" apps/macos/Orb.swift apps/macos/SmartSelection.swift apps/macos/TextAndSharing.swift apps/macos/ScreenshotNaming.swift apps/macos/Selection.swift .build/macos/title.o tests/macos/RegionSelectionUITests.swift "${LINK[@]}" -framework Vision -o .build/macos/region_selection_ui
+ swiftc "${FLAGS[@]}" "${COMMON[@]}" apps/macos/Orb.swift apps/macos/SmartSelection.swift apps/macos/TextAndSharing.swift apps/macos/PromptVault.swift apps/macos/ScreenshotNaming.swift apps/macos/Selection.swift .build/macos/title.o tests/macos/RegionSelectionUITests.swift "${LINK[@]}" -framework Vision -o .build/macos/region_selection_ui
  .build/macos/region_selection_ui
 fi

@@ -26,7 +26,7 @@ if [[ "${1:-}" == --run-ui ]]; then
   clang++ -mmacosx-version-min=14.0 -std=c++20 -O2 -I core/include -c core/src/geometry.cpp -o "$TEST_DIR/geometry.o"
   clang++ -mmacosx-version-min=14.0 -std=c++20 -O2 -I core/include -c core/src/screenshot_title.cpp -o "$TEST_DIR/title.o"
   FLAGS+=(-D LOCALIZATION_UI)
-  SOURCES+=(apps/macos/CaptureBackend.swift apps/macos/RecordingRegion.swift apps/macos/SmartSelection.swift apps/macos/TextAndSharing.swift apps/macos/ScreenshotNaming.swift apps/macos/Orb.swift apps/macos/Selection.swift apps/macos/Settings.swift apps/macos/DesktopBridge.swift apps/macos/RecordingUI.swift apps/macos/RecordingDestination.swift apps/macos/RecordingController.swift apps/macos/RecordingEncoder.swift)
+  SOURCES+=(apps/macos/CaptureBackend.swift apps/macos/RecordingRegion.swift apps/macos/SmartSelection.swift apps/macos/TextAndSharing.swift apps/macos/PromptVault.swift apps/macos/ScreenshotNaming.swift apps/macos/Orb.swift apps/macos/Selection.swift apps/macos/Settings.swift apps/macos/DesktopBridge.swift apps/macos/RecordingUI.swift apps/macos/RecordingDestination.swift apps/macos/RecordingController.swift apps/macos/RecordingEncoder.swift)
   LINK+=("$TEST_DIR/geometry.o" "$TEST_DIR/title.o" -lc++ -framework ImageIO -framework Vision -framework AVFoundation -framework CoreMedia -framework CoreAudio)
 fi
 swiftc "${FLAGS[@]}" "${SOURCES[@]}" tests/macos/LocalizationTests.swift "${LINK[@]}" -o "$APP/Contents/MacOS/LocalizationTests"

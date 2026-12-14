@@ -14,6 +14,7 @@
 #include "recording-preferences.h"
 #include "orb-layout.h"
 #include "native-bridge.h"
+#include "prompt-vault.h"
 #include "windows-version.h"
 #include "snapliq_core.h"
 #include <algorithm>
@@ -24,7 +25,8 @@
 #include <chrono>
 #include <sstream>
 #include <cmath>
-constexpr UINT TRAY=WM_APP+1,CAPTURED=WM_APP+2,OCR_DONE=WM_APP+3,HIT_DONE=WM_APP+4,RECORD_DONE=WM_APP+5,SAVE_READY=WM_APP+6;
+constexpr UINT TRAY=WM_APP+1,CAPTURED=WM_APP+2,OCR_DONE=WM_APP+3,HIT_DONE=WM_APP+4,RECORD_DONE=WM_APP+5,SAVE_READY=WM_APP+6,VAULT_DONE=WM_APP+7;
+constexpr int OCR_VAULT=201,OCR_STATUS=202;
 constexpr int REGION=100,SCREEN=101,RESTORE=102,SETTINGS=103,QUIT=104,TODAY=105,HIDE=106,COPY=107,SAVE=108,SAVEAS=109,APPLYKEY=110,FOLDER=111,STARTUP=112,WINDOW=113,OCR=114,SMART=115,CONTROLS=116,RECORD=117,PAUSE_RECORD=118,STOP_RECORD=119,CONNECT_CHROME=120,APPLY_RECORD_KEY=121,QUICK_RECORD=122,ORB_SNAP=123,ORB_LOCK=124,ORB_SIZE=125,ORB_SIZE_LABEL=126,ORB_TOGGLE_LOCK=127,LANGUAGE=128,SMART_NAMES=129,SAVE_MENU=130,CANCEL_SHOT=131,DONE_SHOT=132;
 const wchar_t* PREFS=L"Software\\Snapliq\\Development";
 DWORD readInt(const wchar_t* name,DWORD fallback){DWORD value=0,bytes=sizeof(value);return RegGetValue(HKEY_CURRENT_USER,PREFS,name,RRF_RT_REG_DWORD,nullptr,&value,&bytes)==ERROR_SUCCESS?value:fallback;}
@@ -50,7 +52,11 @@ struct Result{unsigned generation=0;std::unique_ptr<Desktop> desktop;std::wstrin
 struct App {
  HWND host=nullptr,orb=nullptr,overlay=nullptr,settings=nullptr,hotkeyControl=nullptr,recordHotkeyControl=nullptr;
  LocalizedControls settingsLabels;
- enum class OCRPlaceholder { none,loading,startFailed };
+ enum class OCRPlaceholder { none,loading,startFailed,recognitionError };
+ std::thread vaultWorker;
+ bool vaultBusy=false;
+ std::wstring submittedPrompt,lastVaultText;
+ prompt_vault::Result vaultResult=prompt_vault::Result::idle;
  OCRPlaceholder ocrPlaceholder=OCRPlaceholder::none;bool updatingOCRText=false;
  std::vector<WindowTarget> targets;SLRect candidate{};bool candidateValid=false,windowMode=false,hitBusy=false,quitAfterRecord=false;
  ULONGLONG lastHit=0;std::thread hitWorker,ocrWorker;HWND ocrWindow=nullptr,ocrEdit=nullptr;
@@ -418,11 +424,84 @@ struct App {
   hitBusy=true;lastHit=GetTickCount64();if(hitWorker.joinable())hitWorker.join();auto window=target->window;auto token=generation;
   hitWorker=std::thread([this,window,point,token]{winrt::init_apartment(winrt::apartment_type::multi_threaded);auto result=new HitResult{{},point,token};try{result->rect=controlCandidate(window,point);}catch(...){}if(!PostMessage(host,HIT_DONE,0,reinterpret_cast<LPARAM>(result)))delete result;winrt::uninit_apartment();});
  }
+ using VaultResult=prompt_vault::Result;
+ std::wstring currentOCRText() const {
+  if(!ocrEdit || ocrPlaceholder!=OCRPlaceholder::none)return {};
+  std::wstring value(static_cast<size_t>(GetWindowTextLengthW(ocrEdit))+1,L'\0');
+  value.resize(static_cast<size_t>(GetWindowTextW(ocrEdit,value.data(),int(value.size()))));
+  constexpr auto spaces=L" \t\r\n\u3000";
+  auto first=value.find_first_not_of(spaces);
+  if(first==value.npos)return {};
+  return value.substr(first,value.find_last_not_of(spaces)-first+1);
+ }
+ const wchar_t* vaultMessage() const {
+  switch(vaultResult){
+   case VaultResult::saving:return tr(L"正在保存提示词…",L"Saving prompt…");
+   case VaultResult::saved:return tr(L"已存入「快速提示词」",L"Saved to Quick Prompts");
+   case VaultResult::duplicate:return tr(L"「快速提示词」中已存在",L"Already in Quick Prompts");
+   case VaultResult::missing:return tr(L"请先安装 Prompt Vault Pro 1.0.24 或更高版本。",L"Install Prompt Vault Pro 1.0.24 or later.");
+   case VaultResult::unavailable:return tr(L"请打开 Prompt Vault Pro 1.0.24 或更高版本后重试。",L"Open Prompt Vault Pro 1.0.24 or later and retry.");
+   case VaultResult::tooLong:return tr(L"文字超过 1 MB，请分段保存。",L"Text exceeds 1 MB. Save in parts.");
+   case VaultResult::unconfirmed:return tr(L"未收到保存确认，请重试。",L"No confirmation. Please retry.");
+   case VaultResult::failed:return tr(L"保存失败，文字已保留。",L"Save failed. Your text is still here.");
+   default:return L"";
+  }
+ }
+ void refreshOCRActions(){
+  if(!ocrWindow)return;
+  const auto body=currentOCRText();
+  const bool content=!body.empty();
+  EnableWindow(GetDlgItem(ocrWindow,1),content);
+  EnableWindow(GetDlgItem(ocrWindow,OCR_VAULT),content&&!vaultBusy&&body!=lastVaultText);
+  SetDlgItemText(ocrWindow,OCR_STATUS,vaultMessage());
+ }
+ void layoutOCR(int width,int height){
+  if(!ocrEdit||!ocrWindow)return;
+  auto px=[&](int v){return dip(ocrWindow,v);};
+  const bool stacked=width<px(600);
+  int left=px(15),buttonsY=height-px(45),labelY=buttonsY-px(stacked?43:3);
+  int copyX=width-px(115),saveX=copyX-px(222);
+  MoveWindow(ocrEdit,left,left,std::max(1,width-px(30)),std::max(1,labelY-px(25)),TRUE);
+  MoveWindow(GetDlgItem(ocrWindow,OCR_STATUS),left,labelY,std::max(1,(stacked?width-left:saveX-px(10))-left),px(38),TRUE);
+  MoveWindow(GetDlgItem(ocrWindow,OCR_VAULT),saveX,buttonsY,px(212),px(30),TRUE);
+  MoveWindow(GetDlgItem(ocrWindow,1),copyX,buttonsY,px(100),px(30),TRUE);
+ }
+ void addOCRControls(){
+  const auto instance=GetModuleHandleW(nullptr);
+  CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_NOPREFIX,0,0,0,0,ocrWindow,reinterpret_cast<HMENU>(OCR_STATUS),instance,nullptr);
+  CreateWindowW(L"BUTTON",tr(L"保存至 Prompt Vault Pro",L"Save to Prompt Vault Pro"),WS_CHILD|WS_VISIBLE|WS_TABSTOP,0,0,0,0,ocrWindow,reinterpret_cast<HMENU>(OCR_VAULT),instance,nullptr);
+  CreateWindowW(L"BUTTON",tr(L"复制文本",L"Copy text"),WS_CHILD|WS_VISIBLE|WS_TABSTOP,0,0,0,0,ocrWindow,reinterpret_cast<HMENU>(1),instance,nullptr);
+  RECT r{};GetClientRect(ocrWindow,&r);layoutOCR(r.right,r.bottom);
+  refreshOCRActions();
+ }
+ void finishVaultSave(unsigned token,VaultResult result){
+  vaultBusy=false;
+  if(ocrWindow && token==ocrGeneration){
+   if(result==VaultResult::saved||result==VaultResult::duplicate)lastVaultText=submittedPrompt;
+   vaultResult=currentOCRText()==submittedPrompt?result:VaultResult::idle;
+  }
+  submittedPrompt.clear();
+  refreshOCRActions();
+ }
+ void savePrompt(){
+  if(vaultBusy||!ocrWindow)return;
+  auto body=currentOCRText();
+  if(body.empty()||body==lastVaultText)return;
+  if(vaultWorker.joinable())vaultWorker.join();
+  vaultBusy=true;vaultResult=VaultResult::saving;submittedPrompt=body;
+  refreshOCRActions();
+  try{
+   vaultWorker=std::thread([owner=host,token=ocrGeneration,value=std::move(body)]{
+    const auto result=prompt_vault::save(value);
+    PostMessage(owner,VAULT_DONE,token,static_cast<LPARAM>(result));
+   });
+  }catch(const std::exception&){finishVaultSave(ocrGeneration,VaultResult::failed);}
+ }
  void setOCRPlaceholder(OCRPlaceholder value){
-  ocrPlaceholder=value;if(!ocrEdit||value==OCRPlaceholder::none)return;
+  ocrPlaceholder=value;if(!ocrEdit||value==OCRPlaceholder::none||value==OCRPlaceholder::recognitionError)return;
   updatingOCRText=true;
   SetWindowText(ocrEdit,value==OCRPlaceholder::loading?tr(L"正在本地识别中文和英文…",L"Recognizing Chinese and English locally…"):tr(L"无法启动文字识别，请重新截图后重试。",L"Could not start text recognition. Capture a new region and try again."));
-  updatingOCRText=false;
+  updatingOCRText=false;refreshOCRActions();
  }
  void changeLanguage(){
   const auto index=SendDlgItemMessage(settings,LANGUAGE,CB_GETCURSEL,0,0);if(index==CB_ERR)return;
@@ -434,7 +513,7 @@ struct App {
   if(status!=ERROR_SUCCESS){SendDlgItemMessage(settings,LANGUAGE,CB_SETCURSEL,localization::language()==localization::Language::english?1:0,0);error(tr(L"无法保存界面语言设置，请重试。",L"Could not save the interface language. Please try again."));return;}
   localization::setLanguage(next);settingsLabels.refresh();
   SetWindowText(settings,tr(L"Snapliq 设置",L"Snapliq Settings"));
-  if(ocrWindow){SetWindowText(ocrWindow,tr(L"提取文字 · Snapliq",L"Extract text · Snapliq"));SetDlgItemText(ocrWindow,1,tr(L"复制文本",L"Copy text"));setOCRPlaceholder(ocrPlaceholder);}
+  if(ocrWindow){SetWindowText(ocrWindow,tr(L"提取文字 · Snapliq",L"Extract text · Snapliq"));SetDlgItemText(ocrWindow,1,tr(L"复制文本",L"Copy text"));SetDlgItemText(ocrWindow,OCR_VAULT,tr(L"保存至 Prompt Vault Pro",L"Save to Prompt Vault Pro"));setOCRPlaceholder(ocrPlaceholder);refreshOCRActions();}
   if(recordingWindow)recordingWindow->refreshLanguage();
   if(overlay)InvalidateRect(overlay,nullptr,FALSE);
   if(recordingSessionPending)SendMessage(host,WM_TIMER,2,0);
@@ -456,7 +535,12 @@ struct App {
  }
  void completeOCR(std::unique_ptr<OCRResult> result){
   ocrBusy=false;
-  if(ocrEdit&&result->generation==ocrGeneration){ocrPlaceholder=OCRPlaceholder::none;SetWindowText(ocrEdit,result->error.empty()?result->text.c_str():result->error.c_str());}
+  if(ocrEdit&&result->generation==ocrGeneration&&ocrPlaceholder==OCRPlaceholder::loading){
+   updatingOCRText=true;
+   ocrPlaceholder=result->error.empty()?OCRPlaceholder::none:OCRPlaceholder::recognitionError;
+   SetWindowText(ocrEdit,result->error.empty()?result->text.c_str():result->error.c_str());
+   updatingOCRText=false;refreshOCRActions();
+  }
   if(pendingOCR){auto next=std::move(pendingOCR);if(ocrEdit&&next->generation==ocrGeneration)runOCR(std::move(*next));}
  }
  void extract(){
@@ -466,12 +550,13 @@ struct App {
    if(!ocrWindow){
     ocrWindow=CreateWindowEx(WS_EX_TOOLWINDOW,L"SnapliqOCR",tr(L"提取文字 · Snapliq",L"Extract text · Snapliq"),WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,620,430,host,nullptr,GetModuleHandle(nullptr),nullptr);
     if(!ocrWindow)winrt::throw_last_error();
-    ocrEdit=CreateWindowEx(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL,15,15,570,300,ocrWindow,nullptr,GetModuleHandle(nullptr),nullptr);
+    ocrEdit=CreateWindowEx(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_TABSTOP|ES_WANTRETURN|ES_MULTILINE|ES_AUTOVSCROLL,15,15,570,300,ocrWindow,nullptr,GetModuleHandle(nullptr),nullptr);
     if(!ocrEdit){auto code=GetLastError();DestroyWindow(ocrWindow);ocrWindow=nullptr;winrt::throw_hresult(HRESULT_FROM_WIN32(code));}
-    CreateWindow(L"BUTTON",tr(L"复制文本",L"Copy text"),WS_CHILD|WS_VISIBLE|WS_TABSTOP,15,330,160,30,ocrWindow,reinterpret_cast<HMENU>(1),GetModuleHandle(nullptr),nullptr);
+    addOCRControls();
     SendMessage(ocrEdit,EM_SETLIMITTEXT,1000000,0);applyWindowDpi(ocrWindow);
    }
    const auto token=++ocrGeneration;
+   vaultResult=VaultResult::idle;lastVaultText.clear();
    setOCRPlaceholder(OCRPlaceholder::loading);
    // OCR keeps the cropped image; the capture session must be gone, not hidden.
    closeCapture();ShowWindow(ocrWindow,IsIconic(ocrWindow)?SW_RESTORE:SW_SHOW);SetForegroundWindow(ocrWindow);
@@ -541,6 +626,7 @@ LRESULT CALLBACK HostProc(HWND w,UINT m,WPARAM a,LPARAM b){
  case TRAY:if(b==WM_LBUTTONUP)app.capture(false);else if(b==WM_RBUTTONUP)app.popup(false);return 0;
  case CAPTURED:app.showCapture(reinterpret_cast<Result*>(b));return 0;
  case SAVE_READY:app.completeSave(std::unique_ptr<SaveJob>(reinterpret_cast<SaveJob*>(b)));return 0;
+ case VAULT_DONE:app.finishVaultSave(static_cast<unsigned>(a),static_cast<App::VaultResult>(b));return 0;
  case OCR_DONE:app.completeOCR(std::unique_ptr<OCRResult>(reinterpret_cast<OCRResult*>(b)));return 0;
  case HIT_DONE:{std::unique_ptr<HitResult> r(reinterpret_cast<HitResult*>(b));app.hitBusy=false;POINT p;GetCursorPos(&p);if(app.desktop&&app.overlay&&!app.selected&&!app.dragging&&r->generation==app.generation&&std::abs(p.x-r->point.x)+std::abs(p.y-r->point.y)<5&&r->rect.right>r->rect.left){app.candidate={double(r->rect.left-app.desktop->bounds.left),double(r->rect.top-app.desktop->bounds.top),double(r->rect.right-r->rect.left),double(r->rect.bottom-r->rect.top)};app.candidateValid=true;InvalidateRect(app.overlay,nullptr,FALSE);}return 0;}
  case RECORD_DONE:{app.recordingSessionPending=false;app.tray.uFlags=NIF_TIP;wcscpy_s(app.tray.szTip,PRODUCT_NAME);Shell_NotifyIcon(NIM_MODIFY,&app.tray);std::unique_ptr<RecordingOutcome> r(reinterpret_cast<RecordingOutcome*>(b));KillTimer(w,2);if(app.recordingWindow)app.recordingWindow->update();app.refreshOrb();app.report(r->saved?tr(L"已保存录屏\n",L"Recording saved\n")+r->path:tr(L"录屏未完成",L"Recording did not finish"));if(!r->message.empty()&&!app.quitAfterRecord)app.error(r->message);if(app.quitAfterRecord)DestroyWindow(w);return 0;}
@@ -549,7 +635,7 @@ LRESULT CALLBACK HostProc(HWND w,UINT m,WPARAM a,LPARAM b){
  case WM_TIMECHANGE:app.refreshOrb();return 0;
  case WM_SETTINGCHANGE:app.refreshTrayIcon();if(a==SPI_SETWORKAREA){app.placeOrb();if(app.settings)app.fitSettings();}return 0;
  case WM_POWERBROADCAST:if(a==PBT_APMSUSPEND){app.recorder.stop();app.closeCapture();}else if(a==PBT_APMRESUMEAUTOMATIC){app.placeOrb();app.refreshOrb();if(app.settings)app.fitSettings();}return TRUE;
- case WM_DESTROY:app.bridge.stop();UnregisterHotKey(w,1);UnregisterHotKey(w,2);Shell_NotifyIcon(NIM_DELETE,&app.tray);app.recorder.stop();app.recorder.join();if(app.recordingWindow)app.recordingWindow->close();if(app.worker.joinable())app.worker.join();if(app.saveWorker.joinable())app.saveWorker.join();if(app.ocrWorker.joinable())app.ocrWorker.join();if(app.hitWorker.joinable())app.hitWorker.join();PostQuitMessage(0);return 0;
+ case WM_DESTROY:app.bridge.stop();UnregisterHotKey(w,1);UnregisterHotKey(w,2);Shell_NotifyIcon(NIM_DELETE,&app.tray);app.recorder.stop();app.recorder.join();if(app.recordingWindow)app.recordingWindow->close();if(app.worker.joinable())app.worker.join();if(app.saveWorker.joinable())app.saveWorker.join();if(app.ocrWorker.joinable())app.ocrWorker.join();if(app.vaultWorker.joinable())app.vaultWorker.join();if(app.hitWorker.joinable())app.hitWorker.join();PostQuitMessage(0);return 0;
  }return DefWindowProc(w,m,a,b);
 }
 LRESULT CALLBACK OrbProc(HWND w,UINT m,WPARAM a,LPARAM b){
@@ -612,12 +698,28 @@ LRESULT CALLBACK OverlayProc(HWND w,UINT m,WPARAM a,LPARAM b){
  }return DefWindowProc(w,m,a,b);
 }
 LRESULT CALLBACK OCRProc(HWND w,UINT m,WPARAM a,LPARAM b){
+ if(m==WM_GETMINMAXINFO){
+  auto info=reinterpret_cast<MINMAXINFO*>(b);
+  info->ptMinTrackSize={dip(w,390),dip(w,240)};return 0;
+ }
  if(m==WM_DPICHANGED){applyWindowDpi(w,HIWORD(a),reinterpret_cast<RECT*>(b));return 0;}
  if(m==WM_NCDESTROY)releaseDpiFont(w);
- if(m==WM_COMMAND&&HIWORD(a)==EN_CHANGE&&reinterpret_cast<HWND>(b)==app.ocrEdit&&!app.updatingOCRText)app.ocrPlaceholder=App::OCRPlaceholder::none;
- if(m==WM_COMMAND&&LOWORD(a)==1&&app.ocrEdit){SendMessage(app.ocrEdit,EM_SETSEL,0,-1);SendMessage(app.ocrEdit,WM_COPY,0,0);return 0;}
- if(m==WM_SIZE&&app.ocrEdit){MoveWindow(app.ocrEdit,dip(w,15),dip(w,15),std::max(1,int(LOWORD(b))-dip(w,30)),std::max(1,int(HIWORD(b))-dip(w,75)),TRUE);MoveWindow(GetDlgItem(w,1),dip(w,15),std::max(dip(w,15),int(HIWORD(b))-dip(w,45)),dip(w,160),dip(w,30),TRUE);return 0;}
- if(m==WM_CLOSE){++app.ocrGeneration;app.pendingOCR.reset();DestroyWindow(w);app.ocrWindow=app.ocrEdit=nullptr;return 0;}
+ if(m==WM_COMMAND&&HIWORD(a)==EN_CHANGE&&reinterpret_cast<HWND>(b)==app.ocrEdit&&!app.updatingOCRText){
+  app.ocrPlaceholder=App::OCRPlaceholder::none;
+  if(!app.vaultBusy)app.vaultResult=!app.lastVaultText.empty()&&app.currentOCRText()==app.lastVaultText?App::VaultResult::saved:App::VaultResult::idle;
+  app.refreshOCRActions();
+  return 0;
+ }
+ if(m==WM_COMMAND&&LOWORD(a)==OCR_VAULT&&HIWORD(a)==BN_CLICKED){app.savePrompt();return 0;}
+ if(m==WM_COMMAND&&LOWORD(a)==1&&app.ocrEdit){
+  if(!app.currentOCRText().empty()){SendMessage(app.ocrEdit,EM_SETSEL,0,-1);SendMessage(app.ocrEdit,WM_COPY,0,0);}
+  return 0;
+ }
+ if(m==WM_SIZE&&a!=SIZE_MINIMIZED&&app.ocrEdit){app.layoutOCR(LOWORD(b),HIWORD(b));return 0;}
+ if(m==WM_CLOSE||(m==WM_COMMAND&&LOWORD(a)==IDCANCEL)){
+  ++app.ocrGeneration;app.pendingOCR.reset();app.lastVaultText.clear();app.vaultResult=App::VaultResult::idle;
+  DestroyWindow(w);app.ocrWindow=app.ocrEdit=nullptr;return 0;
+ }
  return DefWindowProc(w,m,a,b);
 }
 LRESULT CALLBACK SettingsProc(HWND w,UINT m,WPARAM a,LPARAM b){
@@ -700,6 +802,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int){
  app.bridge.start([](int action){PostMessage(app.host,WM_COMMAND,action,0);});
  app.refreshTrayIcon();app.registerKey();app.registerRecordingKey();SetTimer(app.host,1,60000,nullptr);app.showSettings();
  MSG message;while(GetMessage(&message,nullptr,0,0)>0){
+  if(app.ocrWindow&&IsWindowVisible(app.ocrWindow)&&IsDialogMessage(app.ocrWindow,&message))continue;
   if(app.settings&&IsWindowVisible(app.settings)&&IsDialogMessage(app.settings,&message))continue;
   if(app.recordingWindow&&app.recordingWindow->handleDialogMessage(&message))continue;
   TranslateMessage(&message);DispatchMessage(&message);

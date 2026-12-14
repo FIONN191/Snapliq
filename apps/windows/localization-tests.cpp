@@ -2,6 +2,8 @@
 // controls. This does not capture a screen, record audio, or register shortcuts.
 #include "main.cpp"
 #include <iostream>
+#include <array>
+#include <cstring>
 #include <stdexcept>
 
 namespace {
@@ -14,6 +16,65 @@ std::wstring windowText(HWND window){
 void chooseLanguage(int index){
  SendDlgItemMessageW(app.settings,LANGUAGE,CB_SETCURSEL,index,0);
  SendMessageW(app.settings,WM_COMMAND,MAKEWPARAM(LANGUAGE,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(app.settings,LANGUAGE)));
+}
+void vaultChecks(){
+ using V=prompt_vault::Result;
+ auto save=GetDlgItem(app.ocrWindow,OCR_VAULT);
+ auto copy=GetDlgItem(app.ocrWindow,1);
+ auto label=GetDlgItem(app.ocrWindow,OCR_STATUS);
+ expect(save&&copy&&label,"Missing OCR actions");
+ expect(windowText(save)==L"保存至 Prompt Vault Pro","Initial localized save title");
+ expect(!IsWindowEnabled(save)&&!IsWindowEnabled(copy),"Empty OCR must not be submitted");
+ app.setOCRPlaceholder(App::OCRPlaceholder::loading);
+ expect(!IsWindowEnabled(save)&&app.currentOCRText().empty(),"Never save OCR placeholder text");
+ app.ocrPlaceholder=App::OCRPlaceholder::none;
+ const std::wstring source=L"中文编辑\r\n  English and emoji \U0001F3AC";
+ SetWindowTextW(app.ocrEdit,source.c_str());app.refreshOCRActions();
+ expect(IsWindowEnabled(save)&&app.currentOCRText()==source,"Use the edited body with line breaks");
+ for(int width:{370,620,1000}){
+  app.layoutOCR(dip(app.ocrWindow,width),dip(app.ocrWindow,320));
+  RECT a{},b{},c{},d{};
+  GetWindowRect(save,&a);GetWindowRect(copy,&b);GetWindowRect(label,&c);GetWindowRect(app.ocrEdit,&d);
+  expect(a.left>=d.left&&a.right<b.left&&a.top==b.top&&b.right<=d.right,"Save and copy must remain adjacent");
+  expect(c.bottom<=a.top||c.right<=a.left,"Status overlaps save");
+  expect(d.bottom<c.top&&d.bottom<a.top,"Actions overlap text");
+ }
+ app.vaultBusy=true;app.vaultResult=V::saving;app.submittedPrompt=source;app.refreshOCRActions();
+ expect(!IsWindowEnabled(save)&&IsWindowEnabled(copy),"Save must be single-flight");
+ app.finishVaultSave(app.ocrGeneration,V::saved);
+ expect(!IsWindowEnabled(save)&&windowText(label)==L"已存入「快速提示词」","Missing success state");
+ app.submittedPrompt=source;app.vaultBusy=true;
+ SetWindowTextW(app.ocrEdit,L"新的编辑");app.finishVaultSave(app.ocrGeneration,V::saved);
+ expect(IsWindowEnabled(save)&&windowText(label).empty(),"Late save overwrote new editor status");
+ app.submittedPrompt=app.currentOCRText();app.finishVaultSave(app.ocrGeneration,V::failed);
+ expect(IsWindowEnabled(save)&&app.currentOCRText()==L"新的编辑","Retry must preserve edits");
+ app.submittedPrompt=app.currentOCRText();app.finishVaultSave(app.ocrGeneration,V::duplicate);
+ expect(!IsWindowEnabled(save)&&windowText(label)==L"「快速提示词」中已存在","Duplicate should not be submitted again");
+ app.lastVaultText.clear();app.vaultResult=V::idle;
+ // Exercise the actual overlapped Win32 pipe writer only with synthetic data.
+ const std::string secret(32,'a'),body=winrt::to_string(winrt::hstring(source));
+ for(char reply:{'S','D','E','?'}){
+  const auto name=L"\\\\.\\pipe\\snapliq-vault-tests-"+std::to_wstring(GetCurrentProcessId())+std::wstring(1,wchar_t(reply=='?'?'U':reply));
+  auto server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX,PIPE_TYPE_BYTE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,1024,1024,1000,nullptr);
+  expect(server!=INVALID_HANDLE_VALUE,"Create test pipe");
+  auto client=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+  expect(client!=INVALID_HANDLE_VALUE,"Open test pipe");
+  bool correct=false;
+  std::thread stub([&]{
+   if(!ConnectNamedPipe(server,nullptr)&&GetLastError()!=ERROR_PIPE_CONNECTED)return;
+   std::array<char,1024> data{};DWORD n=0;
+   if(!ReadFile(server,data.data(),DWORD(data.size()),&n,nullptr)||n!=36+body.size())return;
+   DWORD length=0;std::memcpy(&length,data.data()+32,4);
+   correct=std::string(data.data(),32)==secret&&length==body.size()&&std::string(data.data()+36,length)==body;
+   WriteFile(server,&reply,1,&n,nullptr);
+  });
+  auto res=prompt_vault::exchange(client,secret,body);
+  CloseHandle(client);stub.join();CloseHandle(server);
+  expect(correct,"Pipe frame must preserve the edited UTF-8 text");
+  expect(res==(reply=='S'?V::saved:reply=='D'?V::duplicate:reply=='E'?V::failed:V::unconfirmed),"Unexpected save acknowledgement");
+ }
+ expect(prompt_vault::exchange(nullptr,secret,"")==V::failed,"Empty frame must be rejected");
+ expect(prompt_vault::exchange(nullptr,secret,std::string(prompt_vault::maxBytes+1,'x'))==V::tooLong,"Oversized frame must be rejected");
 }
 void screenshotChecks(){
  const auto previous=localization::language();
@@ -91,7 +152,7 @@ int main(){
   SendDlgItemMessageW(app.settings,ORB_SIZE,TBM_SETPOS,TRUE,72);
   app.ocrWindow=CreateWindowW(L"SnapliqOCR",L"提取文字 · Snapliq",WS_OVERLAPPED,0,0,400,300,app.host,nullptr,GetModuleHandleW(nullptr),nullptr);
   app.ocrEdit=CreateWindowW(L"EDIT",L"",WS_CHILD|ES_MULTILINE,0,0,350,200,app.ocrWindow,nullptr,GetModuleHandleW(nullptr),nullptr);
-  CreateWindowW(L"BUTTON",L"复制文本",WS_CHILD,0,210,120,30,app.ocrWindow,reinterpret_cast<HMENU>(1),GetModuleHandleW(nullptr),nullptr);
+  app.addOCRControls();vaultChecks();
   const std::wstring edited=L"已编辑的中文 OCR\r\nEdited English text";
   SetWindowTextW(app.ocrEdit,edited.c_str());SendMessageW(app.ocrEdit,EM_SETSEL,2,8);
   // A pre-existing capture selection must survive a UI-language change.
@@ -108,6 +169,7 @@ int main(){
   expect(SendDlgItemMessageW(app.settings,ORB_SIZE,TBM_GETPOS,0,0)==72,"Slider value must survive switching");
   expect(windowText(app.ocrWindow)==L"Extract text · Snapliq","OCR window title should translate");
   expect(windowText(GetDlgItem(app.ocrWindow,1))==L"Copy text","OCR action should translate");
+  expect(windowText(GetDlgItem(app.ocrWindow,OCR_VAULT))==L"Save to Prompt Vault Pro","OCR save action should translate");
   expect(windowText(app.ocrEdit)==edited,"OCR text must not be translated or reset");
   DWORD start=0,end=0;SendMessageW(app.ocrEdit,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
   expect(start==2&&end==8,"OCR selection must survive switching");

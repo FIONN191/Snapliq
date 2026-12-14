@@ -17,7 +17,7 @@ for name in geometry screenshot_title; do
  clang++ -mmacosx-version-min=14.0 -std=c++20 -O2 -I core/include -c core/src/$name.cpp -o "$DIR/$name.o"
 done
 swiftc -swift-version 5 -Onone -target arm64-apple-macosx14.0 -module-cache-path "$DIR/ModuleCache" \
- -import-objc-header core/include/snapliq_core.h apps/macos/{Support,MaterialSurface,CaptureBackend,RecordingRegion,SmartSelection,TextAndSharing,ScreenshotNaming,Orb,Selection}.swift \
+ -import-objc-header core/include/snapliq_core.h apps/macos/{Support,MaterialSurface,CaptureBackend,RecordingRegion,SmartSelection,TextAndSharing,PromptVault,ScreenshotNaming,Orb,Selection}.swift \
  tests/macos/ScreenshotWorkflowTests.swift "$DIR/geometry.o" "$DIR/screenshot_title.o" \
  -lc++ -framework AppKit -framework ScreenCaptureKit -framework Carbon -framework ImageIO -framework ServiceManagement -framework Vision \
  -o "$APP/Contents/MacOS/ScreenshotWorkflowTests"

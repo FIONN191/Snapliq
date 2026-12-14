@@ -181,12 +181,13 @@ import AppKit
             if ocrStatus.stringValue != "Recognizing Chinese and English on this Mac…"{break}
             try await Task.sleep(nanoseconds:100_000_000)
         }
-        try require(ocrStatus.stringValue=="Ready to edit and copy." && text.string.contains("123"),"Generated-image OCR did not finish: \(ocrStatus.stringValue); text=\(text.string)")
+        try require(ocrStatus.stringValue=="Edit, save or copy the text." && text.string.contains("123"),"Generated-image OCR did not finish: \(ocrStatus.stringValue); text=\(text.string)")
         let edit="My edited OCR result\n用户编辑的文字";text.string=edit;text.setSelectedRange(NSRange(location:3,length:5))
         Localization.shared.language = .chinese
         Localization.shared.language = .english
         try require(ocr.window === ocrWindow && text.string==edit && text.selectedRange()==NSRange(location:3,length:5),"Language refresh must preserve edited OCR text and selection")
         try require(try control(ocrWindow,"snapliq.ocr.copy",as:NSButton.self).title=="Copy Text","OCR actions did not refresh language")
+        try require(try control(ocrWindow,"snapliq.ocr.savePrompt",as:NSButton.self).title=="Save to Prompt Vault Pro","OCR save action did not refresh language")
         try checkButtonLayout(ocrWindow)
 
         // Exercise control rendering, without starting a stream or touching audio devices.

@@ -20,6 +20,10 @@ Windows ARM64 模拟运行尚未完成验收。Windows N/KN 版需先从系统�
 Open Settings from the tray, then choose English or 简体中文 under Language.
 The choice applies immediately and is remembered after restart.
 
+从提取文字保存提示词
+安装 Prompt Vault Pro 1.0.24 或以上版本后，在「提取文字」窗口编辑内容，点击「保存至 Prompt Vault Pro」。
+新条目带有「快速录入」和 Snapliq 标签。相同正文不会重复创建。无需粘贴，未安装时仍可复制文本。
+
 快速录制整个屏幕
 1. 打开 Snapliq，确认系统托盘出现 Snapliq 图标。
 2. 将鼠标移到要录制的显示器，按 Ctrl + Alt + R 开始录制该屏幕。
